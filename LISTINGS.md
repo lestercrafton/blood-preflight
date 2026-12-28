@@ -34,6 +34,12 @@ mcp-publisher publish
 - **Archive**: `agensi/blood-preflight-skill-v0.2.0.zip`
 - **Short Description**:
   Offline `python3 -I` Blood preflight checker: 28 cross-language habit traps (`9/9` `#5817`, `#7804`, `.copy()`), 9 `0.0.21 -> 0.0.25` compat breaks, `package.blood` `caps:`/`deps` audit, ANSI/JSON diagnostic normalization, and strict RFC 8259 / RFC 7493 JSON validation (`15/15` demo checks).
+- **Top 5 Commercially Viable Uses**:
+  1. **AI Coding-Agent Pre-Commit & Repair-Loop Cost Optimizer** — intercepts 28 traps (`9/9` `#5817`, `12/12` zero-ambiguity `#7804` + `.copy()`) ~1,560× faster than warm `blood --json check` (`0.035 ms` vs `54.66 ms`) and cuts compiler diagnostic tokens by 52.8%–90.3% (`67.26%` live broken `check`, `90.31%` live warm `check`, `52.84%` synthetic ANSI/JSON).
+  2. **Automated Blood Toolchain Upgrade & Migration Auditing (`0.0.21 -> 0.0.25`)** — deterministic upgrade-readiness reports (`OLDEST_CHECKOUT_PIN`, `#4872` triangular pair loops, `std.Tape` release-mode test breaks, removed `http.Pool`/`with_try`/`value_stack`, `Fs` `nlink`, lint v0/v1 drift).
+  3. **CI/CD Code-Scanning & Least-Privilege Compliance Gate (OASIS SARIF 2.1.0)** — GitHub Code Scanning / VS Code SARIF Viewer integration plus multi-file `audit_package` (`CAPS_OVERBROAD_UNUSED` FPs `8 -> 0` across 8 real Blood packages).
+  4. **Agent Marketplace & Skill-Store Security Screening** — compile-time zero-trust boundary (`core/` `caps: []`, zero `unsafe`, `6/6` negative compiler proofs) with `318/318` `nst/JSONTestSuite` parity (`188/188` `n_*` rejected, RFC 7493 lone UTF-16 surrogates & dup keys rejected).
+  5. **Managed IDE & Multi-Agent MCP Tooling Server** — auto-approvable (`readOnlyHint: true`, `idempotentHint: true`) stdio MCP server (`26,174 items/s` on 500 fixtures; `52.6 MiB/s` on 112.16 MiB upstream Blood code) with strict `1 MiB` / `60 calls/10s` bounds.
 
 ---
 
