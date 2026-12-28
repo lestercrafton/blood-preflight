@@ -3,6 +3,8 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![Version: v0.1.0](https://img.shields.io/badge/version-v0.1.0-informational.svg)](workspace.blood)
 [![Blood Toolchain: 0.0.21](https://img.shields.io/badge/blood-0.0.21%20tested%20%7C%200.0.25%20idioms-orange.svg)](workspace.blood)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lestercrafton-blood-preflight-cc3a725d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lestercrafton-blood-preflight-cc3a725d)
+
 
 Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, 18-rule cross-language habit & parse-error hint engine, `package.blood` `caps:`/`deps` auditor, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
 
