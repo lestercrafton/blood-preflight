@@ -1,0 +1,2183 @@
+namespace core
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+pub fn strip_ansi_into(raw: str, mut out: std.bytes.Bytes) -> str {
+    out.clear()
+    let n = raw.len()
+    if n == 0u64 {
+        return ""
+    }
+    let pos: u64 = 0u64
+    let first = std.text.find_byte_in(raw, 0u64, n, 27u8)
+    if first == n {
+        return raw.clone()
+    }
+
+    while pos < n {
+        let esc = std.text.find_byte_in(raw, pos, n, 27u8)
+        if esc > pos {
+            out.push_str_range(raw, pos, esc - pos)
+        }
+        if esc >= n {
+            break
+        }
+        if esc + 1u64 >= n {
+            out.push_byte(27u8)
+            break
+        }
+        let b1 = raw.byte(esc + 1u64)
+        if b1 == 91u8 {
+            // CSI sequence: \x1b[ ... <0x40..0x7E>
+            let k = esc + 2u64
+            while k < n {
+                let c = raw.byte(k)
+                if c >= 64u8 && c <= 126u8 {
+                    k = k + 1u64
+                    break
+                }
+                k = k + 1u64
+            }
+            pos = k
+        } else if b1 == 93u8 {
+            // OSC sequence: \x1b] ... (\x07 | \x1b\\)
+            let k = esc + 2u64
+            while k < n {
+                let c = raw.byte(k)
+                if c == 7u8 {
+                    k = k + 1u64
+                    break
+                }
+                if c == 27u8 && k + 1u64 < n && raw.byte(k + 1u64) == 92u8 {
+                    k = k + 2u64
+                    break
+                }
+                k = k + 1u64
+            }
+            pos = k
+        } else {
+            out.push_byte(27u8)
+            pos = esc + 1u64
+        }
+    }
+
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => {
+            let copy = std.bytes.Bytes.with_capacity(out.len())
+            copy.push_bytes(out.view_of())
+            copy.into_str_lossy()
+        }
+    }
+}
+
+priv fn strip_ansi_str(raw: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    strip_ansi_into(raw, mut buf)
+}
+
+pub fn synthesize_fix_hint(code: str, msg: str) -> str {
+    if code == "syntax_error" {
+        return "Check Blood syntax: use // comments (not /* */), omit trailing ';', use dot paths (not '::'), and parenthesize closures in control-flow headers."
+    } else if code == "untyped_literal" {
+        return "Annotate or suffix ambiguous literals once (e.g., 0u64, 5i64, or let x: u64 = 5)."
+    } else if code == "linear_not_consumed" {
+        return "Consume every linear value along all control-flow paths before scope exit or '?' propagation."
+    } else if code == "use_after_move" {
+        return "Value was already moved; call .clone() before moving, pass by read borrow, or reorder uses."
+    } else if code == "service_wiring" {
+        return "Declare needed host services in 'fn ... needs { ... }' or provide layers at a root ('main' or 'test') via 'provide { ... } { ... }'."
+    } else if code == "cannot_mutate_immutable_borrow" {
+        return "Mark the parameter 'mut' at both declaration and call site (e.g., fn f(mut x: T) and f(mut x))."
+    } else if code == "unhandled_failure" {
+        return "Propagate with '?' and add the error type to 'fails { ... }', or handle it locally with 'try { ... } catch { ... }'."
+    } else if code == "unbound_name" {
+        return "Check spelling and full dot path; enum variants require a leading dot (.Some(x), .None) and Blood has no 'import' statements."
+    } else if code == "dot_call" {
+        return "Check receiver type and method name; Blood uses .len(), .push(), .starts_with(), and 'for x in xs' (no .iter())."
+    } else if code == "moved_read_param" {
+        return "Read-borrowed parameters cannot be moved; change parameter to 'move x: T' or call x.clone()."
+    } else if code == "region_escape_return" {
+        return "Views or arena slices cannot escape their 'provide { std.mem.Arena }' block; copy into an owned value (.to_owned() or .clone())."
+    } else if code == "loop_arity_mismatch" {
+        return "Pass every stateful 'loop (...)' binding to 'continue(...)' in exact declaration order."
+    } else if code == "infinite_loop_without_type" {
+        return "Add a reachable 'break' or 'return' inside 'loop { ... }' (or provide an explicit diverging return type)."
+    } else if code == "totality_violation" {
+        return "Ensure trait/contract helper methods terminate without disallowed side effects."
+    } else if code == "missing_provider" {
+        return "Add the missing service layer to 'provide { ... }' or declare it in 'needs { ... }' one level up."
+    } else if code == "ambiguous_provider" {
+        return "Remove duplicate providers for the same service in the 'provide { ... }' block."
+    } else if code == "provider_cycle" {
+        return "Break the circular dependency between service layer 'needs { ... }' clauses."
+    } else if code == "unused_local" {
+        return "Remove the unused local variable or prefix its name with '_'."
+    } else if code == "workspace_refused" {
+        return "Verify workspace.blood members/grants and package.blood manifests in the workspace root."
+    } else if code == "no_project" {
+        return "Run inside a directory containing package.blood or workspace.blood."
+    } else if code == "unreachable_catch_arm" {
+        return "Remove the unreachable catch arm or verify the tried block can fail with that error type."
+    } else if code == "effect_kind_mismatch" {
+        return "Only list services or bundles in 'needs { ... }', never layers, values, or functions."
+    } else if code == "invalid_error_type" {
+        return "Error types in 'fails { ... }' must be structs or enums satisfying Discard."
+    } else if code == "SilentCatch" || code == "EmptyCatchSwallow" {
+        return "Handle the error explicitly or return a typed fallback instead of silently swallowing it."
+    } else if code == "live_view" {
+        return "End the borrowed view before mutating its owner."
+    } else if code == "mut_place_empty" {
+        return "Refill the moved field or variable before exiting the mut-borrowed scope."
+    } else if code == "move_from_index" {
+        return "Clone elements out of an index or use Vec.take / Vec.replace instead of moving out of v[i]."
+    } else if code == "view_escapes" {
+        return "Return an owned value (.clone() or .to_owned()) or declare 'from { ... }' origin on the view return."
+    } else if code == "second_class_closure" {
+        return "Pass closures inline at the call site; Blood closures are second-class and cannot be stored in locals."
+    } else if code == "jump_out_of_defer" {
+        return "Do not jump out of a 'defer' action using '?', 'return', 'break', or 'continue'."
+    } else if code == "invalid_pattern_guard" {
+        return "Keep pattern guards pure read-only expressions with no mutation, move, or service calls."
+    } else if code == "toolchain_pin" || code == "OLDEST_CHECKOUT_PIN" {
+        return "Update 'toolchain' pin in package.blood/workspace.blood to >= 0.0.23 or run with the pinned Blood toolchain."
+    } else if code == "integer_overflow" {
+        return "Use checked_add/checked_mul or saturating_add/saturating_sub, or annotate '@overflow(wrap)' if wrapping is intended."
+    } else if code == "bounds_check" {
+        return "Check index < len before indexing, or use .get(i)? / .get_view(i)."
+    } else if code == "assertion_failed" || code == "requires_violation" || code == "ensures_violation" {
+        return "Inspect the failing assertion or contract condition values."
+    } else if code == "test_failed" || code == "test_trapped" || code == "test_refusal" {
+        return "Inspect the failing test detail or trap code and verify 'provide { ... }' simulated test layers."
+    }
+
+    if msg.contains("/*") {
+        return "Blood only supports '//' and '///' comments (no '/* */' block comments)."
+    } else if msg.contains("String") {
+        return "Blood has no 'String' type; use 'str' or 'std.bytes.Bytes'."
+    } else if msg.contains("pins Blood") {
+        return "Update 'toolchain' pin in package.blood/workspace.blood or switch to the pinned Blood toolchain."
+    } else if msg.contains("no Blood workspace") || msg.contains("package.blood") {
+        return "Run inside a Blood package/workspace directory containing package.blood or workspace.blood."
+    }
+    "Inspect the Blood diagnostic message and check types, ownership, effects, and syntax."
+}
+
+priv fn normalize_severity(raw_sev: str, default_sev: str) -> str {
+    let s = raw_sev.trim()
+    if s == "error" || s == "Error" || s == "ERROR" || s == "err" || s == "fatal" {
+        "error"
+    } else if s == "warning" || s == "Warning" || s == "WARNING" || s == "warn" {
+        "warning"
+    } else if s == "advice" || s == "Advice" || s == "note" || s == "Note" || s == "help" || s == "info" {
+        "advice"
+    } else {
+        default_sev.clone()
+    }
+}
+
+priv fn parse_u64_safe(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.len() == 0u64 {
+        return .None
+    }
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    try {
+        let v = std.num.parse_u64(t)?
+        .Some(v)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+}
+
+priv fn parse_file_line_col(spec: str) -> Option<(str, u64, u64)> {
+    let t = spec.trim()
+    let n = t.len()
+    if n < 5u64 {
+        return .None
+    }
+    // Find last ':' (col) and second-to-last ':' (line)
+    let c2: Option<u64> = .None
+    let c1: Option<u64> = .None
+    let idx = n
+    while idx > 0u64 {
+        idx = idx - 1u64
+        if t.byte(idx) == 58u8 {
+            match c2 {
+                .None => { c2 = .Some(idx) },
+                .Some(_) => {
+                    c1 = .Some(idx)
+                    break
+                },
+            }
+        }
+    }
+    let p2 = match c2 {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let p1 = match c1 {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if p1 == 0u64 || p2 <= p1 + 1u64 || p2 + 1u64 >= n {
+        return .None
+    }
+    let line_v = match parse_u64_safe(slice_str(t, p1 + 1u64, p2)) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let col_v = match parse_u64_safe(slice_str(t, p2 + 1u64, n)) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let file_s = slice_str(t, 0u64, p1)
+    .Some((move file_s, line_v, col_v))
+}
+
+priv fn parse_span_obj(
+    cur: std.json.Cursor,
+    src: [u8],
+    depth: u64,
+) -> (str, u64, u64, str) fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k == .Str {
+        let s = json_str_or_empty_at(cur, src, depth)?
+        match parse_file_line_col(s) {
+            .Some((f, l, c)) => return (move f, l, c, ""),
+            .None => return (move s, 0u64, 0u64, ""),
+        }
+    }
+    if k != .Object {
+        let c = cur
+        validate_cursor_recursive(mut c, src, depth)?
+        return ("", 0u64, 0u64, "")
+    }
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let snip_s = ""
+    let seen: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+    let obj_cur = cur
+    loop {
+        let fo = try {
+            obj_cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("file") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    file_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("path") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: path", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if file_s.len() == 0u64 {
+                        file_s = move v
+                    }
+                } else if f.key_eq("line") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: line", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    line_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("col") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: col", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    col_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("column") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: column", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    let v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                    if col_v == 0u64 {
+                        col_v = v
+                    }
+                } else if f.key_eq("snippet") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: snippet", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    snip_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, src)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, src, depth + 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    (move file_s, line_v, col_v, move snip_s)
+}
+
+priv fn parse_lint_obj(
+    cur: std.json.Cursor,
+    src: [u8],
+    is_v1: bool,
+    depth: u64,
+    mut ansi_buf: std.bytes.Bytes,
+) -> (NormalizedDiagnostic, str) fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let code_s = ""
+    let sev_s = "warning"
+    let sym_s = ""
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let snip_s = ""
+    let msg_s = ""
+    let hint_s = ""
+    let seen: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+    let obj_cur = cur
+
+    loop {
+        let fo = try {
+            obj_cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("rule") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: rule", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if v.len() > 0u64 {
+                        code_s = move v
+                    }
+                } else if f.key_eq("code") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: code", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if code_s.len() == 0u64 || !is_v1 {
+                        code_s = move v
+                    }
+                } else if f.key_eq("severity") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: severity", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    sev_s = normalize_severity(v, "warning")
+                } else if f.key_eq("def_name") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: def_name", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if v.len() > 0u64 {
+                        sym_s = move v
+                    }
+                } else if f.key_eq("symbol") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: symbol", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if sym_s.len() == 0u64 || !is_v1 {
+                        sym_s = move v
+                    }
+                } else if f.key_eq("span") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: span", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    let (sf, sl, sc, ss) = parse_span_obj(f.value, src, depth + 1u64)?
+                    if sf.len() > 0u64 {
+                        file_s = move sf
+                    }
+                    if sl > 0u64 {
+                        line_v = sl
+                    }
+                    if sc > 0u64 {
+                        col_v = sc
+                    }
+                    if ss.len() > 0u64 {
+                        snip_s = move ss
+                    }
+                } else if f.key_eq("file") {
+                    if (seen & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 64u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if file_s.len() == 0u64 {
+                        file_s = move v
+                    }
+                } else if f.key_eq("line") {
+                    if (seen & 128u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: line", offset: 0u64 }
+                    }
+                    seen = seen | 128u64
+                    let v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                    if line_v == 0u64 {
+                        line_v = v
+                    }
+                } else if f.key_eq("col") {
+                    if (seen & 256u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: col", offset: 0u64 }
+                    }
+                    seen = seen | 256u64
+                    let v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                    if col_v == 0u64 {
+                        col_v = v
+                    }
+                } else if f.key_eq("column") {
+                    if (seen & 512u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: column", offset: 0u64 }
+                    }
+                    seen = seen | 512u64
+                    let v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                    if col_v == 0u64 {
+                        col_v = v
+                    }
+                } else if f.key_eq("snippet") {
+                    if (seen & 1024u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: snippet", offset: 0u64 }
+                    }
+                    seen = seen | 1024u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if snip_s.len() == 0u64 {
+                        snip_s = move v
+                    }
+                } else if f.key_eq("message") {
+                    if (seen & 2048u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: message", offset: 0u64 }
+                    }
+                    seen = seen | 2048u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    msg_s = strip_ansi_into(v, mut ansi_buf)
+                } else if f.key_eq("suggestion") {
+                    if (seen & 4096u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: suggestion", offset: 0u64 }
+                    }
+                    seen = seen | 4096u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if v.len() > 0u64 {
+                        hint_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("fix") {
+                    if (seen & 8192u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: fix", offset: 0u64 }
+                    }
+                    seen = seen | 8192u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if hint_s.len() == 0u64 && v.len() > 0u64 {
+                        hint_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, src)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, src, depth + 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+
+    if hint_s.len() == 0u64 {
+        hint_s = synthesize_fix_hint(code_s, msg_s)
+    }
+
+    let diag = NormalizedDiagnostic {
+        stage: "lint",
+        severity: move sev_s,
+        code: move code_s,
+        file: move file_s,
+        line: line_v,
+        col: col_v,
+        symbol: move sym_s,
+        message: move msg_s,
+        hint: move hint_s,
+        trap_rule: .None,
+    }
+    (move diag, move snip_s)
+}
+
+priv fn find_substr_from(hay: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0u64 || from > hay.len() {
+        return .None
+    }
+    try {
+        let idx = hay.find_from(needle, from)?
+        .Some(idx)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+}
+
+priv fn find_substr(hay: str, needle: str) -> Option<u64> {
+    find_substr_from(hay, needle, 0u64)
+}
+
+priv fn extract_code_after_prefix(s: str) -> str {
+    let t = s.trim()
+    let end: u64 = 0u64
+    let n = t.len()
+    while end < n {
+        let b = t.byte(end)
+        if b == 58u8 || b == 32u8 || b == 9u8 || b == 40u8 || b == 10u8 || b == 13u8 {
+            break
+        }
+        end = end + 1u64
+    }
+    slice_str(t, 0u64, end)
+}
+
+priv fn try_parse_arrow_loc(trimmed_line: str) -> Option<(str, u64, u64)> {
+    if !trimmed_line.starts_with("--> ") {
+        return .None
+    }
+    let rest = slice_str(trimmed_line, 4u64, trimmed_line.len())
+    parse_file_line_col(rest)
+}
+
+priv fn try_parse_snippet_line(line: str) -> Option<(u64, str)> {
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) {
+        i = i + 1u64
+    }
+    let d_start = i
+    while i < n && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 {
+        i = i + 1u64
+    }
+    if i == d_start {
+        return .None
+    }
+    let line_num = match parse_u64_safe(slice_str(line, d_start, i)) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    while i < n && line.byte(i) == 32u8 {
+        i = i + 1u64
+    }
+    if i >= n || line.byte(i) != 124u8 {
+        return .None
+    }
+    let after = i + 1u64
+    if after < n && line.byte(after) == 32u8 {
+        after = after + 1u64
+    }
+    let code_text = slice_str(line, after, n).trim()
+    .Some((line_num, move code_text))
+}
+
+priv fn try_parse_rejected_header(
+    line: str,
+) -> Option<(str, str, str, u64, u64, str)> {
+    // Handles:
+    //   [load] rejected <code>: <msg>
+    //   [check] rejected <code> (file:line:col): <msg>
+    //   <file>:<line>:<col>: [check] rejected <code>: <msg>
+    let t = line.trim()
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let rest = t.clone()
+
+    if !t.starts_with("[") {
+        match find_substr(t, ": [") {
+            .Some(pos) => {
+                match parse_file_line_col(slice_str(t, 0u64, pos)) {
+                    .Some((f, l, c)) => {
+                        file_s = move f
+                        line_v = l
+                        col_v = c
+                        rest = slice_str(t, pos + 2u64, t.len())
+                    },
+                    .None => return .None,
+                }
+            },
+            .None => return .None,
+        }
+    }
+
+    if !rest.starts_with("[") {
+        return .None
+    }
+    let close_br = match find_substr(rest, "]") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let stage_raw = slice_str(rest, 1u64, close_br).trim()
+    let stage_s = if stage_raw == "load" || stage_raw == "check" || stage_raw == "lint" || stage_raw == "test" {
+        stage_raw
+    } else {
+        "check"
+    }
+    let after_br = slice_str(rest, close_br + 1u64, rest.len()).trim()
+    if !after_br.starts_with("rejected ") {
+        return .None
+    }
+    let after_rej = slice_str(after_br, 9u64, after_br.len()).trim()
+    let code_s = extract_code_after_prefix(after_rej)
+    if code_s.len() == 0u64 {
+        return .None
+    }
+    let rem = slice_str(after_rej, code_s.len(), after_rej.len()).trim()
+    if rem.starts_with("(") {
+        match find_substr(rem, ")") {
+            .Some(rp) => {
+                match parse_file_line_col(slice_str(rem, 1u64, rp)) {
+                    .Some((f, l, c)) => {
+                        if file_s.len() == 0u64 {
+                            file_s = move f
+                            line_v = l
+                            col_v = c
+                        }
+                    },
+                    .None => {},
+                }
+                rem = slice_str(rem, rp + 1u64, rem.len()).trim()
+            },
+            .None => {},
+        }
+    }
+    let msg_s = if rem.starts_with(":") {
+        slice_str(rem, 1u64, rem.len()).trim()
+    } else {
+        rem
+    }
+    if msg_s.len() == 0u64 {
+        msg_s = code_s.clone()
+    }
+    .Some((move stage_s, move code_s, move file_s, line_v, col_v, move msg_s))
+}
+
+priv fn try_parse_lint_text_header(
+    line: str,
+) -> Option<(str, u64, u64, str, str, str, str, str)> {
+    // Format: <file>:<line>:<col>: <sev> lint[<code>] (<sym>): <msg> | fix: <hint>
+    let t = line.trim()
+    let lint_pos = match find_substr(t, " lint[") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let prefix = slice_str(t, 0u64, lint_pos)
+    // prefix ends with ": <sev>"
+    let last_colon: Option<u64> = .None
+    let idx = prefix.len()
+    while idx > 0u64 {
+        idx = idx - 1u64
+        if prefix.byte(idx) == 58u8 {
+            last_colon = .Some(idx)
+            break
+        }
+    }
+    let lc = match last_colon {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let loc_part = slice_str(prefix, 0u64, lc)
+    let sev_part = slice_str(prefix, lc + 1u64, prefix.len()).trim()
+    let (file_s, line_v, col_v) = match parse_file_line_col(loc_part) {
+        .Some(flc) => flc,
+        .None => return .None,
+    }
+    let sev_s = normalize_severity(sev_part, "warning")
+
+    let code_start = lint_pos + 6u64
+    let code_end = match find_substr_from(t, "]", code_start) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let code_s = slice_str(t, code_start, code_end).trim()
+    let rem = slice_str(t, code_end + 1u64, t.len()).trim()
+    let sym_s = ""
+    if rem.starts_with("(") {
+        match find_substr(rem, ")") {
+            .Some(rp) => {
+                sym_s = slice_str(rem, 1u64, rp).trim()
+                rem = slice_str(rem, rp + 1u64, rem.len()).trim()
+            },
+            .None => {},
+        }
+    }
+    if rem.starts_with(":") {
+        rem = slice_str(rem, 1u64, rem.len()).trim()
+    }
+    let msg_s = rem.clone()
+    let hint_s = ""
+    match find_substr(rem, " | fix:") {
+        .Some(fp) => {
+            msg_s = slice_str(rem, 0u64, fp).trim()
+            hint_s = slice_str(rem, fp + 7u64, rem.len()).trim()
+        },
+        .None => {},
+    }
+    .Some((move file_s, line_v, col_v, move sev_s, move code_s, move sym_s, move msg_s, move hint_s))
+}
+
+priv fn try_parse_flc_diag_header(
+    line: str,
+    default_stage: str,
+) -> Option<(str, str, str, str, u64, u64, str)> {
+    // Format: <file>:<line>:<col>: <sev>: <msg>  OR  <file>:<line>:<col>: <msg>
+    let t = line.trim()
+    let first_space = match find_substr(t, ": ") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let loc_cand = slice_str(t, 0u64, first_space)
+    let (file_s, line_v, col_v) = match parse_file_line_col(loc_cand) {
+        .Some(flc) => flc,
+        .None => return .None,
+    }
+    let rest = slice_str(t, first_space + 2u64, t.len()).trim()
+    let sev_s = "error"
+    let msg_s = rest.clone()
+    if rest.starts_with("error:") {
+        sev_s = "error"
+        msg_s = slice_str(rest, 6u64, rest.len()).trim()
+    } else if rest.starts_with("warning:") {
+        sev_s = "warning"
+        msg_s = slice_str(rest, 8u64, rest.len()).trim()
+    } else if rest.starts_with("advice:") {
+        sev_s = "advice"
+        msg_s = slice_str(rest, 7u64, rest.len()).trim()
+    } else if rest.starts_with("note:") {
+        sev_s = "advice"
+        msg_s = slice_str(rest, 5u64, rest.len()).trim()
+    }
+    let code_s = if sev_s == "warning" { "warning" } else { "compiler_error" }
+    .Some((default_stage.clone(), move sev_s, move code_s, move file_s, line_v, col_v, move msg_s))
+}
+
+priv fn parse_text_diagnostics(
+    stripped: str,
+    default_stage: str,
+    mut diags: Vec<NormalizedDiagnostic>,
+    mut snippets: Vec<str>,
+) -> str {
+    let trimmed = stripped.trim()
+    if trimmed.len() == 0u64 {
+        return "clean"
+    }
+
+    let lines = stripped.lines()
+    let has_active = false
+    let active = NormalizedDiagnostic {
+        stage: default_stage.clone(),
+        severity: "error",
+        code: "",
+        file: "",
+        line: 0u64,
+        col: 0u64,
+        symbol: "",
+        message: "",
+        hint: "",
+        trap_rule: .None,
+    }
+    let active_snip = ""
+    let saw_structured = false
+    let saw_toolchain = false
+    let first_non_empty = ""
+
+    for li in 0u64..lines.len() {
+        let raw_line = lines[li]
+        let tline = raw_line.trim()
+        if tline.len() == 0u64 {
+            continue
+        }
+        if first_non_empty.len() == 0u64 {
+            first_non_empty = tline.clone()
+        }
+
+        // 1. Follow-up context lines when we have an active diagnostic
+        if has_active {
+            match try_parse_arrow_loc(tline) {
+                .Some((f, l, c)) => {
+                    if active.file.len() == 0u64 {
+                        active.file = move f
+                    }
+                    if active.line == 0u64 {
+                        active.line = l
+                        active.col = c
+                    }
+                    continue
+                },
+                .None => {},
+            }
+            match try_parse_snippet_line(raw_line) {
+                .Some((sline, scode)) => {
+                    if scode.len() > 0u64 && (active_snip.len() == 0u64 || (active.line > 0u64 && sline == active.line)) {
+                        active_snip = move scode
+                    }
+                    continue
+                },
+                .None => {},
+            }
+            if tline.starts_with("| fix:") {
+                let h = slice_str(tline, 6u64, tline.len()).trim()
+                if active.hint.len() == 0u64 && h.len() > 0u64 {
+                    active.hint = move h
+                }
+                continue
+            } else if tline.starts_with("fix:") {
+                let h = slice_str(tline, 4u64, tline.len()).trim()
+                if active.hint.len() == 0u64 && h.len() > 0u64 {
+                    active.hint = move h
+                }
+                continue
+            } else if tline.starts_with("help:") {
+                let h = slice_str(tline, 5u64, tline.len()).trim()
+                if active.hint.len() == 0u64 && h.len() > 0u64 {
+                    active.hint = move h
+                }
+                continue
+            } else if tline.starts_with("hint:") {
+                let h = slice_str(tline, 5u64, tline.len()).trim()
+                if active.hint.len() == 0u64 && h.len() > 0u64 {
+                    active.hint = move h
+                }
+                continue
+            } else if tline == "|" || tline.starts_with("| ") {
+                continue
+            }
+        }
+
+        // 2. New diagnostic header patterns
+        match try_parse_lint_text_header(raw_line) {
+            .Some((f, l, c, sev, code, sym, msg, hint)) => {
+                if has_active {
+                    if active.hint.len() == 0u64 {
+                        active.hint = synthesize_fix_hint(active.code, active.message)
+                    }
+                    diags.push(move active)
+                    snippets.push(move active_snip)
+                }
+                active = NormalizedDiagnostic {
+                    stage: "lint",
+                    severity: move sev,
+                    code: move code,
+                    file: move f,
+                    line: l,
+                    col: c,
+                    symbol: move sym,
+                    message: move msg,
+                    hint: move hint,
+                    trap_rule: .None,
+                }
+                active_snip = ""
+                has_active = true
+                saw_structured = true
+                continue
+            },
+            .None => {},
+        }
+
+        match try_parse_rejected_header(raw_line) {
+            .Some((stg, code, f, l, c, msg)) => {
+                if has_active {
+                    if active.hint.len() == 0u64 {
+                        active.hint = synthesize_fix_hint(active.code, active.message)
+                    }
+                    diags.push(move active)
+                    snippets.push(move active_snip)
+                }
+                active = NormalizedDiagnostic {
+                    stage: move stg,
+                    severity: "error",
+                    code: move code,
+                    file: move f,
+                    line: l,
+                    col: c,
+                    symbol: "",
+                    message: move msg,
+                    hint: "",
+                    trap_rule: .None,
+                }
+                active_snip = ""
+                has_active = true
+                saw_structured = true
+                continue
+            },
+            .None => {},
+        }
+
+        if tline.starts_with("blood: ") && tline.contains("pins Blood") {
+            if has_active {
+                if active.hint.len() == 0u64 {
+                    active.hint = synthesize_fix_hint(active.code, active.message)
+                }
+                diags.push(move active)
+                snippets.push(move active_snip)
+            }
+            let pin_file = ""
+            match find_substr(tline, " pins Blood") {
+                .Some(pp) => {
+                    if pp > 7u64 {
+                        pin_file = slice_str(tline, 7u64, pp).trim()
+                    }
+                },
+                .None => {},
+            }
+            active = NormalizedDiagnostic {
+                stage: "toolchain",
+                severity: "error",
+                code: "toolchain_pin",
+                file: move pin_file,
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: tline.clone(),
+                hint: "",
+                trap_rule: .None,
+            }
+            active_snip = ""
+            has_active = true
+            saw_toolchain = true
+            continue
+        }
+
+        if tline.starts_with("blood failure:") {
+            if has_active {
+                if active.hint.len() == 0u64 {
+                    active.hint = synthesize_fix_hint(active.code, active.message)
+                }
+                diags.push(move active)
+                snippets.push(move active_snip)
+            }
+            let msg_body = slice_str(tline, 14u64, tline.len()).trim()
+            if msg_body.len() == 0u64 {
+                msg_body = tline.clone()
+            }
+            active = NormalizedDiagnostic {
+                stage: "toolchain",
+                severity: "error",
+                code: "runtime_failure",
+                file: "",
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: move msg_body,
+                hint: "",
+                trap_rule: .None,
+            }
+            active_snip = ""
+            has_active = true
+            saw_toolchain = true
+            continue
+        }
+
+        if tline.starts_with("blood trap:") {
+            if has_active {
+                if active.hint.len() == 0u64 {
+                    active.hint = synthesize_fix_hint(active.code, active.message)
+                }
+                diags.push(move active)
+                snippets.push(move active_snip)
+            }
+            let after_trap = slice_str(tline, 11u64, tline.len()).trim()
+            let tcode = extract_code_after_prefix(after_trap)
+            if tcode.len() == 0u64 {
+                tcode = "runtime_trap"
+            }
+            let msg_body = if after_trap.len() > 0u64 { after_trap } else { tline.clone() }
+            active = NormalizedDiagnostic {
+                stage: "toolchain",
+                severity: "error",
+                code: move tcode,
+                file: "",
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: move msg_body,
+                hint: "",
+                trap_rule: .None,
+            }
+            active_snip = ""
+            has_active = true
+            saw_toolchain = true
+            continue
+        }
+
+        if tline.starts_with("error:") || tline.starts_with("warning:") {
+            if has_active {
+                if active.hint.len() == 0u64 {
+                    active.hint = synthesize_fix_hint(active.code, active.message)
+                }
+                diags.push(move active)
+                snippets.push(move active_snip)
+            }
+            let is_warn = tline.starts_with("warning:")
+            let sev_s = if is_warn { "warning" } else { "error" }
+            let off: u64 = if is_warn { 8u64 } else { 6u64 }
+            let msg_body = slice_str(tline, off, tline.len()).trim()
+            let stg = if msg_body.contains("no Blood workspace") { "load" } else { "toolchain" }
+            let code_s = if msg_body.contains("no Blood workspace") {
+                "no_project"
+            } else if is_warn {
+                "toolchain_warning"
+            } else {
+                "toolchain_error"
+            }
+            active = NormalizedDiagnostic {
+                stage: move stg,
+                severity: move sev_s,
+                code: move code_s,
+                file: "",
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: move msg_body,
+                hint: "",
+                trap_rule: .None,
+            }
+            active_snip = ""
+            has_active = true
+            saw_toolchain = true
+            continue
+        }
+
+        match try_parse_flc_diag_header(raw_line, default_stage) {
+            .Some((stg, sev, code, f, l, c, msg)) => {
+                if has_active {
+                    if active.hint.len() == 0u64 {
+                        active.hint = synthesize_fix_hint(active.code, active.message)
+                    }
+                    diags.push(move active)
+                    snippets.push(move active_snip)
+                }
+                active = NormalizedDiagnostic {
+                    stage: move stg,
+                    severity: move sev,
+                    code: move code,
+                    file: move f,
+                    line: l,
+                    col: c,
+                    symbol: "",
+                    message: move msg,
+                    hint: "",
+                    trap_rule: .None,
+                }
+                active_snip = ""
+                has_active = true
+                saw_structured = true
+                continue
+            },
+            .None => {},
+        }
+    }
+
+    if has_active {
+        if active.hint.len() == 0u64 {
+            active.hint = synthesize_fix_hint(active.code, active.message)
+        }
+        diags.push(move active)
+        snippets.push(move active_snip)
+    }
+
+    if diags.is_empty() {
+        if trimmed == "ok" || trimmed == "OK" || trimmed.starts_with("0 errors") {
+            return "clean"
+        }
+        let msg_s = if first_non_empty.len() > 0u64 { first_non_empty } else { trimmed.clone() }
+        let hint_s = synthesize_fix_hint("", msg_s)
+        diags.push(NormalizedDiagnostic {
+            stage: "unknown",
+            severity: "error",
+            code: "unparsed_diagnostic",
+            file: "",
+            line: 0u64,
+            col: 0u64,
+            symbol: "",
+            message: move msg_s,
+            hint: move hint_s,
+            trap_rule: .None,
+        })
+        snippets.push("")
+        return "ansi_text"
+    }
+
+    if saw_toolchain && !saw_structured {
+        "toolchain_error"
+    } else {
+        "ansi_text"
+    }
+}
+
+priv fn parse_test_refusal_item(
+    cur: std.json.Cursor,
+    src: [u8],
+    depth: u64,
+    mut ansi_buf: std.bytes.Bytes,
+) -> NormalizedDiagnostic fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k == .Str {
+        let s = strip_ansi_into(json_str_or_empty_at(cur, src, depth)?, mut ansi_buf)
+        let hint_s = synthesize_fix_hint("test_refusal", s)
+        return NormalizedDiagnostic {
+            stage: "test",
+            severity: "error",
+            code: "test_refusal",
+            file: "",
+            line: 0u64,
+            col: 0u64,
+            symbol: "",
+            message: move s,
+            hint: move hint_s,
+            trap_rule: .None,
+        }
+    }
+    if k != .Object {
+        let c = cur
+        validate_cursor_recursive(mut c, src, depth)?
+        return NormalizedDiagnostic {
+            stage: "test",
+            severity: "error",
+            code: "test_refusal",
+            file: "",
+            line: 0u64,
+            col: 0u64,
+            symbol: "",
+            message: "test refusal",
+            hint: synthesize_fix_hint("test_refusal", ""),
+            trap_rule: .None,
+        }
+    }
+
+    let name_s = ""
+    let why_s = ""
+    let code_s = "test_refusal"
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let seen: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+    let obj_cur = cur
+
+    loop {
+        let fo = try {
+            obj_cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("name") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: name", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    name_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("test") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: test", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if name_s.len() == 0u64 {
+                        name_s = move v
+                    }
+                } else if f.key_eq("why") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: why", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    why_s = strip_ansi_into(v, mut ansi_buf)
+                } else if f.key_eq("message") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: message", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if why_s.len() == 0u64 {
+                        why_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("detail") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: detail", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if why_s.len() == 0u64 {
+                        why_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("reason") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: reason", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if why_s.len() == 0u64 {
+                        why_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("code") {
+                    if (seen & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: code", offset: 0u64 }
+                    }
+                    seen = seen | 64u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if v.len() > 0u64 {
+                        code_s = move v
+                    }
+                } else if f.key_eq("file") {
+                    if (seen & 128u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 128u64
+                    file_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("line") {
+                    if (seen & 256u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: line", offset: 0u64 }
+                    }
+                    seen = seen | 256u64
+                    line_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("col") {
+                    if (seen & 512u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: col", offset: 0u64 }
+                    }
+                    seen = seen | 512u64
+                    col_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, src)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, src, depth + 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+
+    if why_s.len() == 0u64 {
+        why_s = if name_s.len() > 0u64 { "refused test '${name_s}'" } else { "test refused" }
+    }
+    let hint_s = synthesize_fix_hint(code_s, why_s)
+    NormalizedDiagnostic {
+        stage: "test",
+        severity: "error",
+        code: move code_s,
+        file: move file_s,
+        line: line_v,
+        col: col_v,
+        symbol: move name_s,
+        message: move why_s,
+        hint: move hint_s,
+        trap_rule: .None,
+    }
+}
+
+priv fn parse_observation_obj(
+    cur: std.json.Cursor,
+    src: [u8],
+    depth: u64,
+    mut ansi_buf: std.bytes.Bytes,
+) -> (str, str, str, u64, u64) fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k != .Object {
+        let c = cur
+        validate_cursor_recursive(mut c, src, depth)?
+        return ("", "", "", 0u64, 0u64)
+    }
+    let stop_s = ""
+    let detail_s = ""
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let seen: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+    let obj_cur = cur
+
+    loop {
+        let fo = try {
+            obj_cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("stop") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: stop", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    stop_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("status") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: status", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if stop_s.len() == 0u64 {
+                        stop_s = move v
+                    }
+                } else if f.key_eq("outcome") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: outcome", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if stop_s.len() == 0u64 {
+                        stop_s = move v
+                    }
+                } else if f.key_eq("detail") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: detail", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    detail_s = strip_ansi_into(v, mut ansi_buf)
+                } else if f.key_eq("message") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: message", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if detail_s.len() == 0u64 {
+                        detail_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("reason") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: reason", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if detail_s.len() == 0u64 {
+                        detail_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("file") {
+                    if (seen & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 64u64
+                    file_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("line") {
+                    if (seen & 128u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: line", offset: 0u64 }
+                    }
+                    seen = seen | 128u64
+                    line_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("col") {
+                    if (seen & 256u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: col", offset: 0u64 }
+                    }
+                    seen = seen | 256u64
+                    col_v = json_u64_or_zero_at(f.value, src, depth + 1u64)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, src)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, src, depth + 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    (move stop_s, move detail_s, move file_s, line_v, col_v)
+}
+
+priv fn is_failing_stop(stop: str) -> bool {
+    stop == "Failed"
+        || stop == "failed"
+        || stop == "Trapped"
+        || stop == "trapped"
+        || stop == "Error"
+        || stop == "error"
+        || stop == "Refused"
+        || stop == "refused"
+}
+
+priv fn parse_test_choice_item(
+    cur: std.json.Cursor,
+    src: [u8],
+    depth: u64,
+    mut ansi_buf: std.bytes.Bytes,
+) -> Option<NormalizedDiagnostic> fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k != .Object {
+        let c = cur
+        validate_cursor_recursive(mut c, src, depth)?
+        return .None
+    }
+
+    let name_s = ""
+    let stop_s = ""
+    let detail_s = ""
+    let file_s = ""
+    let line_v: u64 = 0u64
+    let col_v: u64 = 0u64
+    let seen: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+    let obj_cur = cur
+
+    loop {
+        let fo = try {
+            obj_cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("name") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: name", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    name_s = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                } else if f.key_eq("test") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: test", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if name_s.len() == 0u64 {
+                        name_s = move v
+                    }
+                } else if f.key_eq("stop") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: stop", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if stop_s.len() == 0u64 {
+                        stop_s = move v
+                    }
+                } else if f.key_eq("status") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: status", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if stop_s.len() == 0u64 {
+                        stop_s = move v
+                    }
+                } else if f.key_eq("detail") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: detail", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if detail_s.len() == 0u64 {
+                        detail_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("error") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: error", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if detail_s.len() == 0u64 {
+                        detail_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("message") {
+                    if (seen & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: message", offset: 0u64 }
+                    }
+                    seen = seen | 64u64
+                    let v = json_str_or_empty_at(f.value, src, depth + 1u64)?
+                    if detail_s.len() == 0u64 {
+                        detail_s = strip_ansi_into(v, mut ansi_buf)
+                    }
+                } else if f.key_eq("observation") {
+                    if (seen & 128u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: observation", offset: 0u64 }
+                    }
+                    seen = seen | 128u64
+                    let (os, od, of, ol, oc) = parse_observation_obj(f.value, src, depth + 1u64, mut ansi_buf)?
+                    if os.len() > 0u64 {
+                        stop_s = move os
+                    }
+                    if od.len() > 0u64 {
+                        detail_s = move od
+                    }
+                    if of.len() > 0u64 {
+                        file_s = move of
+                    }
+                    if ol > 0u64 {
+                        line_v = ol
+                    }
+                    if oc > 0u64 {
+                        col_v = oc
+                    }
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, src)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, src, depth + 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+
+    if !is_failing_stop(stop_s) {
+        return .None
+    }
+
+    let code_s = if stop_s == "Trapped" || stop_s == "trapped" {
+        if detail_s.starts_with("blood trap:") {
+            let after_t = slice_str(detail_s, 11u64, detail_s.len()).trim()
+            let tc = extract_code_after_prefix(after_t)
+            if tc.len() > 0u64 { tc } else { "test_trapped" }
+        } else {
+            "test_trapped"
+        }
+    } else if detail_s.contains("assert failed") {
+        "assertion_failed"
+    } else {
+        "test_failed"
+    }
+
+    if detail_s.len() == 0u64 {
+        detail_s = if name_s.len() > 0u64 { "test '${name_s}' ${stop_s}" } else { "test ${stop_s}" }
+    }
+    let hint_s = synthesize_fix_hint(code_s, detail_s)
+
+    .Some(NormalizedDiagnostic {
+        stage: "test",
+        severity: "error",
+        code: move code_s,
+        file: move file_s,
+        line: line_v,
+        col: col_v,
+        symbol: move name_s,
+        message: move detail_s,
+        hint: move hint_s,
+        trap_rule: .None,
+    })
+}
+
+priv fn build_normalize_report(
+    move source_format: str,
+    move diags: Vec<NormalizedDiagnostic>,
+) -> NormalizeReport {
+    let count = diags.len()
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    for i in 0u64..count {
+        let sev = diags[i].severity
+        if sev == "error" {
+            errors = errors.saturating_add(1u64)
+        } else if sev == "warning" {
+            warnings = warnings.saturating_add(1u64)
+        }
+    }
+    let is_ok = count == 0u64
+    let exit_code: u8 = if is_ok { 0u8 } else { 1u8 }
+    NormalizeReport {
+        schema_version: SCHEMA_VERSION,
+        ok: is_ok,
+        exit_code: exit_code,
+        source_format: move source_format,
+        count: count,
+        errors: errors,
+        warnings: warnings,
+        diagnostics: move diags,
+    }
+}
+
+priv fn parse_json_diagnostics(
+    slice: [u8],
+    mut diags: Vec<NormalizedDiagnostic>,
+    mut snippets: Vec<str>,
+    mut ansi_buf: std.bytes.Bytes,
+) -> str fails { PreflightError } {
+    let cur = std.json.Cursor.new(slice)
+    let pk = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, slice)
+        }
+    }
+    if pk != .Object {
+        fail .InvalidInput { detail: "expected JSON object for Blood diagnostic output" }
+    }
+
+    let seen_top: u64 = 0u64
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    let has_findings = false
+    let has_diagnostics = false
+    let diag_is_str = false
+    let diag_is_obj = false
+    let diag_diags: Vec<NormalizedDiagnostic> = Vec.new()
+    let diag_snippets: Vec<str> = Vec.new()
+
+    let has_choices = false
+    let has_refusals = false
+    let has_failed = false
+    let failed_count: u64 = 0u64
+    let test_diags: Vec<NormalizedDiagnostic> = Vec.new()
+    let test_snippets: Vec<str> = Vec.new()
+
+    let has_ok = false
+    let ok_val = true
+    let has_error = false
+    let error_str = ""
+    let message_str = ""
+
+    loop {
+        let fo = try {
+            cur.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match fo {
+            .Some(f) => {
+                if f.key_eq("findings") {
+                    if (seen_top & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: findings", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 1u64
+                    has_findings = true
+                    let arr = f.value
+                    let ak = try {
+                        arr.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    if ak == .Array {
+                        loop {
+                            let eo = try {
+                                arr.next_elem()?
+                            } catch {
+                                b => {
+                                    fail map_json_bad(b, slice)
+                                }
+                            }
+                            match eo {
+                                .Some(elem) => {
+                                    let ek = try {
+                                        elem.kind()?
+                                    } catch {
+                                        b => {
+                                            fail map_json_bad(b, slice)
+                                        }
+                                    }
+                                    if ek == .Object {
+                                        let (d, sn) = parse_lint_obj(elem, slice, true, 2u64, mut ansi_buf)?
+                                        diags.push(move d)
+                                        snippets.push(move sn)
+                                    } else {
+                                        let ec = elem
+                                        validate_cursor_recursive(mut ec, slice, 2u64)?
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        validate_cursor_recursive(mut arr, slice, 1u64)?
+                    }
+                } else if f.key_eq("diagnostics") {
+                    if (seen_top & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: diagnostics", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 2u64
+                    has_diagnostics = true
+                    let arr = f.value
+                    if has_findings {
+                        // Already have authoritative v1 findings; validate strictly without decoding
+                        validate_cursor_recursive(mut arr, slice, 1u64)?
+                    } else {
+                        let ak = try {
+                            arr.kind()?
+                        } catch {
+                            b => {
+                                fail map_json_bad(b, slice)
+                            }
+                        }
+                        if ak == .Array {
+                            loop {
+                                let eo = try {
+                                    arr.next_elem()?
+                                } catch {
+                                    b => {
+                                        fail map_json_bad(b, slice)
+                                    }
+                                }
+                                match eo {
+                                    .Some(elem) => {
+                                        let ek = try {
+                                            elem.kind()?
+                                        } catch {
+                                            b => {
+                                                fail map_json_bad(b, slice)
+                                            }
+                                        }
+                                        if ek == .Object {
+                                            diag_is_obj = true
+                                            let (d, sn) = parse_lint_obj(elem, slice, false, 2u64, mut ansi_buf)?
+                                            diag_diags.push(move d)
+                                            diag_snippets.push(move sn)
+                                        } else if ek == .Str {
+                                            diag_is_str = true
+                                            let raw_s = json_str_or_empty_at(elem, slice, 2u64)?
+                                            let clean_s = strip_ansi_into(raw_s, mut ansi_buf)
+                                            let def_stg = if diag_is_obj { "lint" } else { "check" }
+                                            let _ = parse_text_diagnostics(clean_s, def_stg, mut diag_diags, mut diag_snippets)
+                                        } else {
+                                            let ec = elem
+                                            validate_cursor_recursive(mut ec, slice, 2u64)?
+                                        }
+                                    },
+                                    .None => break,
+                                }
+                            }
+                        } else {
+                            validate_cursor_recursive(mut arr, slice, 1u64)?
+                        }
+                    }
+                } else if f.key_eq("choices") {
+                    if (seen_top & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: choices", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 4u64
+                    has_choices = true
+                    let arr = f.value
+                    let ak = try {
+                        arr.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    if ak == .Array {
+                        loop {
+                            let eo = try {
+                                arr.next_elem()?
+                            } catch {
+                                b => {
+                                    fail map_json_bad(b, slice)
+                                }
+                            }
+                            match eo {
+                                .Some(elem) => {
+                                    match parse_test_choice_item(elem, slice, 2u64, mut ansi_buf)? {
+                                        .Some(d) => {
+                                            test_diags.push(move d)
+                                            test_snippets.push("")
+                                        },
+                                        .None => {},
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        validate_cursor_recursive(mut arr, slice, 1u64)?
+                    }
+                } else if f.key_eq("refusals") {
+                    if (seen_top & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: refusals", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 8u64
+                    has_refusals = true
+                    let arr = f.value
+                    let ak = try {
+                        arr.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    if ak == .Array {
+                        loop {
+                            let eo = try {
+                                arr.next_elem()?
+                            } catch {
+                                b => {
+                                    fail map_json_bad(b, slice)
+                                }
+                            }
+                            match eo {
+                                .Some(elem) => {
+                                    let d = parse_test_refusal_item(elem, slice, 2u64, mut ansi_buf)?
+                                    test_diags.push(move d)
+                                    test_snippets.push("")
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        validate_cursor_recursive(mut arr, slice, 1u64)?
+                    }
+                } else if f.key_eq("failed") {
+                    if (seen_top & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: failed", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 16u64
+                    has_failed = true
+                    let fv = f.value
+                    let fk = try {
+                        fv.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    if fk == .Number {
+                        failed_count = json_u64_or_zero_at(fv, slice, 1u64)?
+                    } else if fk == .Array {
+                        loop {
+                            let eo = try {
+                                fv.next_elem()?
+                            } catch {
+                                b => {
+                                    fail map_json_bad(b, slice)
+                                }
+                            }
+                            match eo {
+                                .Some(elem) => {
+                                    match parse_test_choice_item(elem, slice, 2u64, mut ansi_buf)? {
+                                        .Some(d) => {
+                                            test_diags.push(move d)
+                                            test_snippets.push("")
+                                        },
+                                        .None => {
+                                            let ek = try {
+                                                elem.kind()?
+                                            } catch {
+                                                b => {
+                                                    fail map_json_bad(b, slice)
+                                                }
+                                            }
+                                            if ek == .Str {
+                                                let s = strip_ansi_into(json_str_or_empty_at(elem, slice, 2u64)?, mut ansi_buf)
+                                                let h = synthesize_fix_hint("test_failed", s)
+                                                test_diags.push(NormalizedDiagnostic {
+                                                    stage: "test",
+                                                    severity: "error",
+                                                    code: "test_failed",
+                                                    file: "",
+                                                    line: 0u64,
+                                                    col: 0u64,
+                                                    symbol: "",
+                                                    message: move s,
+                                                    hint: move h,
+                                                    trap_rule: .None,
+                                                })
+                                                test_snippets.push("")
+                                            }
+                                        },
+                                    }
+                                },
+                                .None => break,
+                            }
+                        }
+                    } else {
+                        validate_cursor_recursive(mut fv, slice, 1u64)?
+                    }
+                } else if f.key_eq("ok") {
+                    if (seen_top & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: ok", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 32u64
+                    has_ok = true
+                    let fk = try {
+                        f.value.kind()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    if fk == .Bool {
+                        ok_val = try {
+                            f.value.as_bool()?
+                        } catch {
+                            b => {
+                                fail map_json_bad(b, slice)
+                            }
+                        }
+                    } else {
+                        let fv = f.value
+                        validate_cursor_recursive(mut fv, slice, 1u64)?
+                    }
+                } else if f.key_eq("error") {
+                    if (seen_top & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: error", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 64u64
+                    has_error = true
+                    error_str = json_str_or_empty_at(f.value, slice, 1u64)?
+                } else if f.key_eq("message") {
+                    if (seen_top & 128u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: message", offset: 0u64 }
+                    }
+                    seen_top = seen_top | 128u64
+                    message_str = json_str_or_empty_at(f.value, slice, 1u64)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let fv = f.value
+                    validate_cursor_recursive(mut fv, slice, 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+
+    if !cur.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: cur.offset(),
+        }
+    }
+
+    if has_findings {
+        return if has_diagnostics { "blood_lint_v0_v1" } else { "blood_lint_v1" }
+    }
+
+    if has_diagnostics {
+        let is_v0_lint = diag_is_obj || (!has_ok && !diag_is_str)
+        let fmt = if is_v0_lint { "blood_lint_v0" } else { "blood_check_json" }
+        for di in 0u64..diag_diags.len() {
+            diags.push(diag_diags[di].clone())
+        }
+        for si in 0u64..diag_snippets.len() {
+            snippets.push(diag_snippets[si].clone())
+        }
+        if !is_v0_lint && diags.is_empty() && has_ok && !ok_val && has_error {
+            let code_s = if error_str.len() > 0u64 { error_str } else { "check_refusal" }
+            let msg_s = if message_str.len() > 0u64 { strip_ansi_into(message_str, mut ansi_buf) } else { code_s.clone() }
+            let hint_s = synthesize_fix_hint(code_s, msg_s)
+            diags.push(NormalizedDiagnostic {
+                stage: "load",
+                severity: "error",
+                code: move code_s,
+                file: "",
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: move msg_s,
+                hint: move hint_s,
+                trap_rule: .None,
+            })
+            snippets.push("")
+            return "blood_check_refusal"
+        }
+        return fmt
+    }
+
+    if has_choices || has_refusals || has_failed {
+        for ti in 0u64..test_diags.len() {
+            diags.push(test_diags[ti].clone())
+        }
+        for tsi in 0u64..test_snippets.len() {
+            snippets.push(test_snippets[tsi].clone())
+        }
+        if diags.is_empty() && failed_count > 0u64 {
+            let msg_s = "${failed_count} test(s) failed"
+            diags.push(NormalizedDiagnostic {
+                stage: "test",
+                severity: "error",
+                code: "test_failed",
+                file: "",
+                line: 0u64,
+                col: 0u64,
+                symbol: "",
+                message: move msg_s,
+                hint: synthesize_fix_hint("test_failed", ""),
+                trap_rule: .None,
+            })
+            snippets.push("")
+        }
+        return "blood_test_json"
+    }
+
+    if has_ok && !ok_val && has_error {
+        let code_s = if error_str.len() > 0u64 { error_str } else { "check_refusal" }
+        let msg_s = if message_str.len() > 0u64 { strip_ansi_into(message_str, mut ansi_buf) } else { code_s.clone() }
+        let hint_s = synthesize_fix_hint(code_s, msg_s)
+        diags.push(NormalizedDiagnostic {
+            stage: "load",
+            severity: "error",
+            code: move code_s,
+            file: "",
+            line: 0u64,
+            col: 0u64,
+            symbol: "",
+            message: move msg_s,
+            hint: move hint_s,
+            trap_rule: .None,
+        })
+        snippets.push("")
+        return "blood_check_refusal"
+    }
+
+    if has_ok && ok_val {
+        return "blood_check_json"
+    }
+
+    fail .InvalidInput { detail: "unrecognized Blood diagnostic JSON object" }
+}
+
+pub fn normalize_diagnostics_with_snippets(raw: str) -> (NormalizeReport, Vec<str>) fails { PreflightError } {
+    if raw.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: raw.len(), limit: MAX_INPUT_BYTES }
+    }
+
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n && is_ascii_ws(raw.byte(i)) {
+        i = i + 1u64
+    }
+
+    let diags: Vec<NormalizedDiagnostic> = Vec.with_capacity(8u64)
+    let snippets: Vec<str> = Vec.with_capacity(8u64)
+
+    if i >= n {
+        let rep = build_normalize_report("clean", move diags)
+        return (move rep, move snippets)
+    }
+
+    let ansi_buf = std.bytes.Bytes.with_capacity(512u64)
+    if raw.byte(i) == 123u8 {
+        let bytes = std.bytes.of_str(raw)
+        let slice = bytes.view_of()
+        let fmt = parse_json_diagnostics(slice, mut diags, mut snippets, mut ansi_buf)?
+        let rep = build_normalize_report(move fmt, move diags)
+        return (move rep, move snippets)
+    }
+
+    let stripped = strip_ansi_into(raw, mut ansi_buf)
+    let fmt = parse_text_diagnostics(stripped, "check", mut diags, mut snippets)
+    let rep = build_normalize_report(move fmt, move diags)
+    (move rep, move snippets)
+}
+
+pub fn normalize_diagnostics(raw: str) -> NormalizeReport fails { PreflightError } {
+    let (rep, _) = normalize_diagnostics_with_snippets(raw)?
+    rep
+}

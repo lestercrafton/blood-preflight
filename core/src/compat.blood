@@ -1,0 +1,788 @@
+namespace core
+
+priv fn parse_semver_triple(v: str) -> Option<(u64, u64, u64)> {
+    let n = v.len()
+    if n == 0u64 {
+        return .None
+    }
+    let parts: Vec<u64> = Vec.new()
+    let cur: u64 = 0u64
+    let has_digit = false
+    for i in 0u64..n {
+        let b = v.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            let d = (b - 48u8).to_u64()
+            cur = cur.saturating_mul(10u64).saturating_add(d)
+            has_digit = true
+        } else if b == 46u8 {
+            if !has_digit {
+                return .None
+            }
+            parts.push(cur)
+            cur = 0u64
+            has_digit = false
+            if parts.len() > 2u64 {
+                return .None
+            }
+        } else if (b == 45u8 || b == 43u8) && parts.len() == 2u64 && has_digit {
+            break
+        } else {
+            return .None
+        }
+    }
+    if !has_digit {
+        return .None
+    }
+    parts.push(cur)
+    if parts.len() != 3u64 {
+        return .None
+    }
+    .Some((parts[0u64], parts[1u64], parts[2u64]))
+}
+
+priv fn is_version_ge_0_0_23(target_version: str) -> bool {
+    let tv = if target_version.len() == 0u64 {
+        DEFAULT_TARGET_VERSION
+    } else {
+        target_version
+    }
+    match parse_semver_triple(tv) {
+        .Some((maj, min, patch)) => {
+            maj > 0u64 || (maj == 0u64 && min > 0u64) || (maj == 0u64 && min == 0u64 && patch >= 23u64)
+        },
+        .None => true,
+    }
+}
+
+priv fn unquote_str_tok(src: str, tok: LexToken) -> str {
+    if tok.end <= tok.start + 1u64 {
+        return ""
+    }
+    if src.byte(tok.start) == 34u8 && src.byte(tok.end - 1u64) == 34u8 {
+        slice_str(src, tok.start + 1u64, tok.end - 1u64)
+    } else {
+        tok_str(src, tok)
+    }
+}
+
+priv fn check_old_toolchain_pin(
+    manifest_opt: Option<str>,
+    target_version: str,
+    mut findings: Vec<Finding>,
+) {
+    if !is_version_ge_0_0_23(target_version) {
+        return
+    }
+    let m = match manifest_opt {
+        .Some(ms) => ms,
+        .None => return,
+    }
+    if m.len() == 0u64 {
+        return
+    }
+    let mlex = lex_source(m)
+    let n = mlex.tokens.len()
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        let t0 = mlex.tokens[i]
+        let t1 = mlex.tokens[i + 1u64]
+        let t2 = mlex.tokens[i + 2u64]
+        if t0.kind == LexKind.Ident
+            && tok_eq(m, t0, "toolchain")
+            && t1.kind == LexKind.Colon
+            && t2.kind == LexKind.StrLit
+        {
+            let ver_str = unquote_str_tok(m, t2)
+            match parse_semver_triple(ver_str) {
+                .Some((maj, min, patch)) => {
+                    if maj == 0u64 && min == 0u64 && patch < 23u64 {
+                        let snip = token_line_snippet(m, mlex, t0)
+                        findings.push(make_finding(
+                            "COMPAT_OLD_TOOLCHAIN_PIN",
+                            Stage.Compat,
+                            "error",
+                            "package.blood",
+                            t0.line,
+                            t0.col,
+                            snip,
+                            "Manifest toolchain pin '${ver_str}' is rejected by Blood 0.0.25 (OLDEST_CHECKOUT_PIN >= 0.0.23)",
+                            "Update toolchain pin for 0.0.25 (OLDEST_CHECKOUT_PIN rejects < 0.0.23 pins); run 'blood toolchain use 0.0.25' when upgrading.",
+                        ))
+                    }
+                },
+                .None => {},
+            }
+            i = i + 3u64
+        } else {
+            i = i + 1u64
+        }
+    }
+}
+
+priv fn is_reserved_type_name(source: str, tok: LexToken) -> bool {
+    if tok.kind != LexKind.Ident {
+        return false
+    }
+    tok_eq(source, tok, "Self")
+        || tok_eq(source, tok, "u8")
+        || tok_eq(source, tok, "u16")
+        || tok_eq(source, tok, "u32")
+        || tok_eq(source, tok, "u64")
+        || tok_eq(source, tok, "u128")
+        || tok_eq(source, tok, "i8")
+        || tok_eq(source, tok, "i16")
+        || tok_eq(source, tok, "i32")
+        || tok_eq(source, tok, "i64")
+        || tok_eq(source, tok, "i128")
+        || tok_eq(source, tok, "f32")
+        || tok_eq(source, tok, "f64")
+        || tok_eq(source, tok, "bool")
+        || tok_eq(source, tok, "str")
+        || tok_eq(source, tok, "usize")
+        || tok_eq(source, tok, "isize")
+}
+
+priv fn has_active_loop_var(source: str, for_vars: Vec<str>, tok: LexToken) -> bool {
+    let n = for_vars.len()
+    for k in 0u64..n {
+        if for_vars[k].len() > 0u64 && tok_eq(source, tok, for_vars[k]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_one_literal(source: str, tok: LexToken) -> bool {
+    if tok.kind != LexKind.Number {
+        return false
+    }
+    tok_eq(source, tok, "1")
+        || tok_eq(source, tok, "1u64")
+        || tok_eq(source, tok, "1i64")
+        || tok_eq(source, tok, "1u32")
+        || tok_eq(source, tok, "1i32")
+        || tok_eq(source, tok, "1usize")
+        || tok_eq(source, tok, "1isize")
+        || tok_eq(source, tok, "1u16")
+        || tok_eq(source, tok, "1u8")
+}
+
+priv fn is_fs_path_at(source: str, tokens: Vec<LexToken>, pos: u64) -> Option<u64> {
+    let n = tokens.len()
+    if pos >= n || tokens[pos].kind != LexKind.Ident {
+        return .None
+    }
+    if tok_eq(source, tokens[pos], "Fs") {
+        return .Some(pos + 1u64)
+    }
+    if pos + 4u64 < n
+        && tok_eq(source, tokens[pos], "std")
+        && tokens[pos + 1u64].kind == LexKind.Dot
+        && tokens[pos + 2u64].kind == LexKind.Ident
+        && tok_eq(source, tokens[pos + 2u64], "sys")
+        && tokens[pos + 3u64].kind == LexKind.Dot
+        && tokens[pos + 4u64].kind == LexKind.Ident
+        && tok_eq(source, tokens[pos + 4u64], "Fs")
+    {
+        return .Some(pos + 5u64)
+    }
+    .None
+}
+
+priv fn find_body_lbrace_at_depth0(source: str, tokens: Vec<LexToken>, start: u64) -> Option<u64> {
+    let n = tokens.len()
+    let p = start
+    while p < n {
+        let t = tokens[p]
+        if t.brace_depth == 0u32 && t.paren_depth == 0u32 && t.bracket_depth == 0u32 {
+            if t.kind == LexKind.LBrace {
+                let is_clause_brace = p > 0u64
+                    && tokens[p - 1u64].kind == LexKind.Ident
+                    && (tok_eq(source, tokens[p - 1u64], "needs")
+                        || tok_eq(source, tokens[p - 1u64], "fails")
+                        || tok_eq(source, tokens[p - 1u64], "from"))
+                if is_clause_brace {
+                    p = p + 1u64
+                    while p < n {
+                        if tokens[p].kind == LexKind.RBrace && tokens[p].brace_depth == 0u32 {
+                            break
+                        }
+                        p = p + 1u64
+                    }
+                    p = p + 1u64
+                    continue
+                }
+                return .Some(p)
+            }
+            if t.kind == LexKind.Semi {
+                return .None
+            }
+            if t.kind == LexKind.Ident
+                && (tok_eq(source, t, "pub")
+                    || tok_eq(source, t, "priv")
+                    || tok_eq(source, t, "fn")
+                    || tok_eq(source, t, "struct")
+                    || tok_eq(source, t, "enum")
+                    || tok_eq(source, t, "trait")
+                    || tok_eq(source, t, "test")
+                    || tok_eq(source, t, "impl")
+                    || tok_eq(source, t, "layer")
+                    || tok_eq(source, t, "namespace"))
+            {
+                return .None
+            }
+        }
+        p = p + 1u64
+    }
+    .None
+}
+
+priv fn header_targets_fs(source: str, tokens: Vec<LexToken>, start_idx: u64, lbrace_idx: u64) -> bool {
+    let is_impl = tok_eq(source, tokens[start_idx], "impl")
+    if is_impl {
+        if start_idx + 1u64 < lbrace_idx {
+            if is_fs_path_at(source, tokens, start_idx + 1u64).is_some() {
+                return true
+            }
+        }
+        let k = start_idx + 1u64
+        while k < lbrace_idx {
+            let t = tokens[k]
+            if t.paren_depth == 0u32
+                && (t.kind == LexKind.Colon || (t.kind == LexKind.Ident && tok_eq(source, t, "for")))
+            {
+                if k + 1u64 < lbrace_idx && is_fs_path_at(source, tokens, k + 1u64).is_some() {
+                    return true
+                }
+            }
+            k = k + 1u64
+        }
+        return false
+    }
+
+    // `layer ... : std.sys.Fs` or `layer ... : Fs`
+    let k = start_idx + 1u64
+    while k < lbrace_idx {
+        let t = tokens[k]
+        if t.paren_depth == 0u32 && t.kind == LexKind.Colon {
+            if k + 1u64 < lbrace_idx && is_fs_path_at(source, tokens, k + 1u64).is_some() {
+                return true
+            }
+        }
+        k = k + 1u64
+    }
+    false
+}
+
+priv fn tok_contains_ascii(source: str, tok: LexToken, needle: str) -> bool {
+    let tlen = tok.end.saturating_sub(tok.start)
+    let nlen = needle.len()
+    if nlen == 0u64 {
+        return true
+    }
+    if nlen > tlen {
+        return false
+    }
+    let limit = tlen - nlen + 1u64
+    for i in 0u64..limit {
+        let matched = for j in 0u64..nlen {
+            if source.byte(tok.start + i + j) != needle.byte(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_compat(
+    rule_id: str,
+    severity: str,
+    tok: LexToken,
+    file_name: str,
+    source: str,
+    lex: LexerResult,
+    message: str,
+    hint: str,
+    mut findings: Vec<Finding>,
+) {
+    let snip = token_line_snippet(source, lex, tok)
+    findings.push(make_finding(
+        rule_id,
+        Stage.Compat,
+        severity,
+        file_name,
+        tok.line,
+        tok.col,
+        snip,
+        message,
+        hint,
+    ))
+}
+
+priv fn check_lint_v0_v1_schema(
+    source: str,
+    lex: LexerResult,
+    file_name: str,
+    mut findings: Vec<Finding>,
+) {
+    let n_toks = lex.tokens.len()
+    let handles_v1 = false
+    let has_blocked_callers = false
+    let has_lint_context = false
+    let has_v0_aux_key = false
+    let has_diagnostics_consume = false
+    let trigger_tok: Option<LexToken> = .None
+
+    for i in 0u64..n_toks {
+        let tok = lex.tokens[i]
+        if tok.kind == LexKind.Ident {
+            if tok_eq(source, tok, "findings")
+                || tok_eq(source, tok, "suggestion")
+                || tok_eq(source, tok, "def_name")
+            {
+                handles_v1 = true
+                break
+            }
+            if tok_eq(source, tok, "lint") || tok_contains_ascii(source, tok, "lint") {
+                has_lint_context = true
+            }
+            if i > 0u64 && lex.tokens[i - 1u64].kind == LexKind.Dot {
+                if tok_eq(source, tok, "blocked_callers") {
+                    has_blocked_callers = true
+                    if trigger_tok.is_none() {
+                        trigger_tok = .Some(tok)
+                    }
+                } else if tok_eq(source, tok, "diagnostics") {
+                    has_diagnostics_consume = true
+                    if trigger_tok.is_none() {
+                        trigger_tok = .Some(tok)
+                    }
+                } else if tok_eq(source, tok, "fix") || tok_eq(source, tok, "symbol") {
+                    has_v0_aux_key = true
+                } else if (tok_eq(source, tok, "field")
+                    || tok_eq(source, tok, "key_eq")
+                    || tok_eq(source, tok, "get")
+                    || tok_eq(source, tok, "lookup")
+                    || tok_eq(source, tok, "get_view_str"))
+                    && i + 2u64 < n_toks
+                    && lex.tokens[i + 1u64].kind == LexKind.LParen
+                    && lex.tokens[i + 2u64].kind == LexKind.StrLit
+                {
+                    let arg = unquote_str_tok(source, lex.tokens[i + 2u64])
+                    if arg == "diagnostics" {
+                        has_diagnostics_consume = true
+                        if trigger_tok.is_none() {
+                            trigger_tok = .Some(lex.tokens[i + 2u64])
+                        }
+                    } else if arg == "blocked_callers" {
+                        has_blocked_callers = true
+                        if trigger_tok.is_none() {
+                            trigger_tok = .Some(lex.tokens[i + 2u64])
+                        }
+                    } else if arg == "fix" || arg == "symbol" {
+                        has_v0_aux_key = true
+                    }
+                }
+            }
+        } else if tok.kind == LexKind.StrLit {
+            let s = unquote_str_tok(source, tok)
+            if s.contains("findings")
+                || s.contains("suggestion")
+                || s.contains("def_name")
+            {
+                handles_v1 = true
+                break
+            }
+            if s.contains("blood lint")
+                || s.contains("lint --json")
+                || s.contains("lint[")
+            {
+                has_lint_context = true
+            }
+            if s.contains("blocked_callers") {
+                has_blocked_callers = true
+                if trigger_tok.is_none() {
+                    trigger_tok = .Some(tok)
+                }
+            }
+        }
+    }
+
+    if !handles_v1 && (has_blocked_callers || (has_diagnostics_consume && (has_lint_context || has_v0_aux_key))) {
+        match trigger_tok {
+            .Some(tt) => {
+                push_compat(
+                    "COMPAT_LINT_JSON_SCHEMA_V0_V1",
+                    "warning",
+                    tt,
+                    file_name,
+                    source,
+                    lex,
+                    "Consumes 'blood lint --json' v0-only schema keys without handling v1 'findings'/'suggestion'",
+                    "Handle blood lint --json v1 findings (rule, def_name, suggestion) alongside legacy v0 diagnostics (code, symbol, fix).",
+                    mut findings,
+                )
+            },
+            .None => {},
+        }
+    }
+}
+
+pub fn scan_compat(
+    source: str,
+    lex: LexerResult,
+    manifest: Option<str>,
+    target_version: str,
+    file_name: str,
+    mut findings: Vec<Finding>,
+) -> u64 {
+    let start_count = findings.len()
+
+    // Rule 1: COMPAT_OLD_TOOLCHAIN_PIN
+    check_old_toolchain_pin(manifest, target_version, mut findings)
+
+    let n_toks = lex.tokens.len()
+
+    // Stack for Rule 3: COMPAT_TRIANGULAR_PAIR_LOOP
+    let for_vars: Vec<str> = Vec.new()
+    let for_depths: Vec<u32> = Vec.new()
+
+    let i: u64 = 0u64
+    while i < n_toks {
+        let tok = lex.tokens[i]
+
+        // Pop any `for` loops whose body just closed
+        if tok.kind == LexKind.RBrace {
+            while for_depths.len() > 0u64 && for_depths[for_depths.len() - 1u64] == tok.brace_depth {
+                for_depths.truncate(for_depths.len() - 1u64)
+                for_vars.truncate(for_vars.len() - 1u64)
+            }
+            i = i + 1u64
+            continue
+        }
+
+        // Rule 6: `.with_try(`
+        if tok.kind == LexKind.Dot && i + 2u64 < n_toks {
+            let member = lex.tokens[i + 1u64]
+            let lp = lex.tokens[i + 2u64]
+            if member.kind == LexKind.Ident && tok_eq(source, member, "with_try") && lp.kind == LexKind.LParen {
+                push_compat(
+                    "COMPAT_MUTEX_WITH_TRY_REMOVED",
+                    "error",
+                    member,
+                    file_name,
+                    source,
+                    lex,
+                    "'.with_try(...)' was removed after Blood 0.0.21",
+                    "with_try was removed; use Mutex.with/try_with or Shared.with_mutex/try_with_mutex with an inline fallible closure (fails E).",
+                    mut findings,
+                )
+                i = i + 3u64
+                continue
+            }
+        }
+
+        if tok.kind != LexKind.Ident {
+            i = i + 1u64
+            continue
+        }
+
+        // Rule 2: COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF
+        if (tok_eq(source, tok, "struct") || tok_eq(source, tok, "enum") || tok_eq(source, tok, "type"))
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 1u64 < n_toks
+        {
+            let name_tok = lex.tokens[i + 1u64]
+            let not_field_colon = i + 2u64 >= n_toks || lex.tokens[i + 2u64].kind != LexKind.Colon
+            if not_field_colon && is_reserved_type_name(source, name_tok) {
+                push_compat(
+                    "COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF",
+                    "error",
+                    name_tok,
+                    file_name,
+                    source,
+                    lex,
+                    "Type declaration uses reserved name 'Self' or primitive type name",
+                    "Rename user type; 0.0.25 reserves Self and primitive names in type declarations.",
+                    mut findings,
+                )
+            }
+            i = i + 1u64
+            continue
+        }
+
+        // Rule 3: COMPAT_TRIANGULAR_PAIR_LOOP (`#4872`)
+        if tok_eq(source, tok, "for") && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot) {
+            let bd = tok.brace_depth
+            let pd = tok.paren_depth
+            let kd = tok.bracket_depth
+            let in_idx_opt: Option<u64> = .None
+            let body_lb_opt: Option<u64> = .None
+            let p = i + 1u64
+            while p < n_toks {
+                let pt = lex.tokens[p]
+                if pt.brace_depth < bd {
+                    break
+                }
+                if pt.brace_depth == bd && pt.paren_depth == pd && pt.bracket_depth == kd {
+                    if pt.kind == LexKind.Ident && tok_eq(source, pt, "in") && in_idx_opt.is_none() {
+                        in_idx_opt = .Some(p)
+                    } else if pt.kind == LexKind.LBrace {
+                        body_lb_opt = .Some(p)
+                        break
+                    } else if pt.kind == LexKind.Semi {
+                        break
+                    }
+                }
+                p = p + 1u64
+            }
+            if in_idx_opt is .Some(in_idx) {
+                if body_lb_opt is .Some(lb_idx) {
+                    if for_vars.len() > 0u64 {
+                        let r = in_idx + 1u64
+                        let found_tri = false
+                        while r + 2u64 < lb_idx {
+                            let rt0 = lex.tokens[r]
+                            let rt1 = lex.tokens[r + 1u64]
+                            let rt2 = lex.tokens[r + 2u64]
+                            let is_var_plus_one = rt0.kind == LexKind.Ident
+                                && has_active_loop_var(source, for_vars, rt0)
+                                && rt1.kind == LexKind.Plus
+                                && is_one_literal(source, rt2)
+                            let is_one_plus_var = is_one_literal(source, rt0)
+                                && rt1.kind == LexKind.Plus
+                                && rt2.kind == LexKind.Ident
+                                && has_active_loop_var(source, for_vars, rt2)
+                            if is_var_plus_one || is_one_plus_var {
+                                if r + 3u64 < lb_idx {
+                                    let rt3 = lex.tokens[r + 3u64]
+                                    if rt3.kind == LexKind.DotDot || rt3.kind == LexKind.DotDotEq {
+                                        found_tri = true
+                                        break
+                                    }
+                                    if rt3.kind == LexKind.RParen && r + 4u64 < lb_idx {
+                                        let rt4 = lex.tokens[r + 4u64]
+                                        if rt4.kind == LexKind.DotDot || rt4.kind == LexKind.DotDotEq {
+                                            found_tri = true
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                            r = r + 1u64
+                        }
+                        if found_tri {
+                            push_compat(
+                                "COMPAT_TRIANGULAR_PAIR_LOOP",
+                                "error",
+                                tok,
+                                file_name,
+                                source,
+                                lex,
+                                "Triangular pair loop pattern (#4872) causes codegen/borrow failure across Blood 0.0.21..0.0.25",
+                                "Avoid #4872 triangular pair loops (for i in 0..n { for j in (i+1)..n }); flatten with loop (i: u64 = 0, j: u64 = 1) or extract inner helper function.",
+                                mut findings,
+                            )
+                        }
+                    }
+                    let var_name = if i + 1u64 < in_idx && lex.tokens[i + 1u64].kind == LexKind.Ident {
+                        tok_str(source, lex.tokens[i + 1u64])
+                    } else {
+                        ""
+                    }
+                    for_vars.push(move var_name)
+                    for_depths.push(bd)
+                }
+            }
+            i = i + 1u64
+            continue
+        }
+
+        // Rule 4: COMPAT_VM_ONLY_TEST_TAPE (`test "..." (... std.Tape ...)`)
+        if tok_eq(source, tok, "test")
+            && tok.brace_depth == 0u32
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.StrLit
+            && lex.tokens[i + 2u64].kind == LexKind.LParen
+        {
+            let lp_pd = lex.tokens[i + 2u64].paren_depth
+            let p = i + 3u64
+            while p < n_toks {
+                let pt = lex.tokens[p]
+                if pt.kind == LexKind.RParen && pt.paren_depth == lp_pd {
+                    break
+                }
+                if pt.kind == LexKind.Ident
+                    && tok_eq(source, pt, "std")
+                    && p + 2u64 < n_toks
+                    && lex.tokens[p + 1u64].kind == LexKind.Dot
+                    && lex.tokens[p + 2u64].kind == LexKind.Ident
+                    && tok_eq(source, lex.tokens[p + 2u64], "Tape")
+                {
+                    push_compat(
+                        "COMPAT_VM_ONLY_TEST_TAPE",
+                        "error",
+                        pt,
+                        file_name,
+                        source,
+                        lex,
+                        "VM-only '(..., mut t: std.Tape)' test signature fails under '--release'",
+                        "Remove mut t: std.Tape from test signature; use test \"name\" (seed: u64) { let t = std.tape.fresh(seed) ... } so --release works.",
+                        mut findings,
+                    )
+                    break
+                }
+                p = p + 1u64
+            }
+            i = i + 1u64
+            continue
+        }
+
+        // Rule 5: COMPAT_HTTP_POOL_REMOVED (`http.Pool` or `FetchRequest`)
+        if tok_eq(source, tok, "FetchRequest") {
+            push_compat(
+                "COMPAT_HTTP_POOL_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'FetchRequest' was removed/replaced after Blood 0.0.21",
+                "http.Pool and FetchRequest were removed/replaced after 0.0.21; migrate to pool package and updated http client API.",
+                mut findings,
+            )
+            i = i + 1u64
+            continue
+        }
+        if tok_eq(source, tok, "http")
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 2u64], "Pool")
+        {
+            push_compat(
+                "COMPAT_HTTP_POOL_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'http.Pool' was removed/replaced after Blood 0.0.21",
+                "http.Pool and FetchRequest were removed/replaced after 0.0.21; migrate to pool package and updated http client API.",
+                mut findings,
+            )
+            i = i + 3u64
+            continue
+        }
+
+        // Rule 6: `Mutex.with_try` or `Shared.with_try` (including non-call reference)
+        if (tok_eq(source, tok, "Mutex") || tok_eq(source, tok, "Shared"))
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 2u64], "with_try")
+        {
+            push_compat(
+                "COMPAT_MUTEX_WITH_TRY_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'Mutex.with_try' / 'Shared.with_try' was removed after Blood 0.0.21",
+                "with_try was removed; use Mutex.with/try_with or Shared.with_mutex/try_with_mutex with an inline fallible closure (fails E).",
+                mut findings,
+            )
+            if i + 3u64 < n_toks && lex.tokens[i + 3u64].kind == LexKind.LParen {
+                i = i + 4u64
+            } else {
+                i = i + 3u64
+            }
+            continue
+        }
+
+        // Rule 7: COMPAT_META_VALUE_STACK_REMOVED (`std.meta.value_stack`)
+        if tok_eq(source, tok, "std")
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 4u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 2u64], "meta")
+            && lex.tokens[i + 3u64].kind == LexKind.Dot
+            && lex.tokens[i + 4u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 4u64], "value_stack")
+        {
+            push_compat(
+                "COMPAT_META_VALUE_STACK_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'std.meta.value_stack' was removed after Blood 0.0.21",
+                "std.meta.value_stack was removed; remove internal meta stack access.",
+                mut findings,
+            )
+            i = i + 5u64
+            continue
+        }
+
+        // Rule 8: COMPAT_FS_IMPL_MISSING_NLINK
+        if tok.brace_depth == 0u32
+            && tok.paren_depth == 0u32
+            && (tok_eq(source, tok, "impl") || tok_eq(source, tok, "layer"))
+        {
+            match find_body_lbrace_at_depth0(source, lex.tokens, i + 1u64) {
+                .Some(lb_idx) => {
+                    if header_targets_fs(source, lex.tokens, i, lb_idx) {
+                        let has_nlink = false
+                        let has_forwarding = false
+                        let b = lb_idx + 1u64
+                        while b < n_toks {
+                            let bt = lex.tokens[b]
+                            if bt.kind == LexKind.RBrace && bt.brace_depth == 0u32 {
+                                break
+                            }
+                            if bt.kind == LexKind.Ident && tok_eq(source, bt, "nlink") {
+                                has_nlink = true
+                            } else if bt.kind == LexKind.DotDot && bt.brace_depth == 1u32 {
+                                has_forwarding = true
+                            }
+                            b = b + 1u64
+                        }
+                        if !has_nlink && !has_forwarding {
+                            push_compat(
+                                "COMPAT_FS_IMPL_MISSING_NLINK",
+                                "error",
+                                tok,
+                                file_name,
+                                source,
+                                lex,
+                                "Fs implementation/layer omits 'nlink' metadata field and has no '..' forwarding",
+                                "0.0.25 Fs metadata / Stat implementations must populate nlink.",
+                                mut findings,
+                            )
+                        }
+                    }
+                },
+                .None => {},
+            }
+            i = i + 1u64
+            continue
+        }
+
+        i = i + 1u64
+    }
+
+    // Rule 9: COMPAT_LINT_JSON_SCHEMA_V0_V1
+    check_lint_v0_v1_schema(source, lex, file_name, mut findings)
+
+    findings.len().saturating_sub(start_count)
+}

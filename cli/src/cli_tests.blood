@@ -1,0 +1,218 @@
+namespace cli
+
+priv fn run_cli_case(args: Vec<str>, stdin_text: str) -> (u8, str, str) fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.clear_args()
+        for i in 0u64..args.len() {
+            std.sys.Env.TestControl.push_arg(args[i])
+        }
+        if stdin_text.len() > 0u64 {
+            std.sys.Stdio.CaptureControl.feed_text(stdin_text)
+        }
+        let code = run_cli(std.os.args())
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        (code, move out, move err)
+    }
+}
+
+priv fn assert_valid_json(raw: str) {
+    let ok = try {
+        core.validate_json_str(raw, core.MAX_SESSION_LINE_BYTES)?
+        true
+    } catch {
+        core.PreflightError.InvalidJson { .. }
+        | core.PreflightError.InvalidInput { .. }
+        | core.PreflightError.PayloadTooLarge { .. }
+        | core.PreflightError.IncompleteAudit { .. }
+        | core.PreflightError.InvalidStage { .. } => false,
+    }
+    assert ok
+}
+
+priv fn make_esc_csi(code: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(code.len().saturating_add(4u64))
+    b.push_byte(27u8)
+    b.push_byte(91u8)
+    b.push_str(code)
+    b.into_str_lossy()
+}
+
+test "cli --help and --version exit 0" {
+    let (c1, out1, err1) = run_cli_case(["--help"], "")?
+    assert c1 == 0u8
+    assert out1.contains("blood-preflight audit")
+    assert out1.contains("--session")
+    assert err1.len() == 0u64
+
+    let (c2, out2, err2) = run_cli_case(["--version"], "")?
+    assert c2 == 0u8
+    assert out2.contains(VERSION_STR)
+    assert err2.len() == 0u64
+}
+
+test "cli audit clean exit 0, findings exit 1, and malformed/duplicate/NaN/oversize exit 2" {
+    let clean_req = "{\"source\":\"namespace app\\npub fn ok() -> u64 {\\n    1u64\\n}\\n\"}"
+    let (c0, out0, err0) = run_cli_case(["audit"], clean_req)?
+    assert c0 == 0u8
+    assert err0.len() == 0u64
+    assert_valid_json(out0.trim())
+    assert out0.contains("\"verdict\":\"clean\"")
+    assert out0.contains("\"exit_code\":0")
+
+    let trap_req = "{\"source\":\"namespace app\\npub fn bad() -> u64 {\\n    2u64 ** 3u64\\n}\\n\"}"
+    let (c1, out1, err1) = run_cli_case(["audit"], trap_req)?
+    assert c1 == 1u8
+    assert err1.len() == 0u64
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"verdict\":\"issues\"")
+    assert out1.contains("\"exit_code\":1")
+    assert out1.contains("TRAP_POW_OP")
+
+    let (c_bad, out_bad, err_bad) = run_cli_case(["audit"], "{bad json")?
+    assert c_bad == 2u8
+    assert_valid_json(out_bad.trim())
+    assert out_bad.contains("\"exit_code\":2")
+    assert err_bad.contains("blood-preflight error:")
+
+    let (c_dup, out_dup, err_dup) = run_cli_case(["audit"], "{\"\\u0073ource\":\"a\",\"source\":\"b\"}")?
+    assert c_dup == 2u8
+    assert_valid_json(out_dup.trim())
+    assert out_dup.contains("\"exit_code\":2")
+    assert err_dup.contains("blood-preflight error:")
+
+    let (c_nan, out_nan, err_nan) = run_cli_case(["audit"], "{\"source\":\"a\",\"x\":NaN}")?
+    assert c_nan == 2u8
+    assert_valid_json(out_nan.trim())
+    assert out_nan.contains("\"exit_code\":2")
+    assert err_nan.contains("blood-preflight error:")
+
+    let (c_over, out_over, err_over) = provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.TestControl.clear_args()
+        std.sys.Env.TestControl.push_arg("audit")
+        let big = std.bytes.Bytes.with_capacity(MAX_INPUT_BYTES + 16u64)
+        for _ in 0u64..(MAX_INPUT_BYTES + 1u64) {
+            big.push_byte(97u8)
+        }
+        std.sys.Stdio.CaptureControl.feed(big.view_of())
+        let code = run_cli(std.os.args())
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let err = std.sys.Stdio.CaptureControl.stderr_text()?
+        (code, move out, move err)
+    }
+    assert c_over == 2u8
+    assert_valid_json(out_over.trim())
+    assert out_over.contains("\"exit_code\":2")
+    assert err_over.contains("blood-preflight error:")
+}
+
+test "cli compat clean exit 0 and compat breaks exit 1" {
+    let clean_req = "{\"source\":\"namespace app\\npub fn ok() -> u64 {\\n    1u64\\n}\\n\",\"target_version\":\"0.0.25\"}"
+    let (c0, out0, err0) = run_cli_case(["compat"], clean_req)?
+    assert c0 == 0u8
+    assert err0.len() == 0u64
+    assert_valid_json(out0.trim())
+    assert out0.contains("\"compatible\":true")
+    assert out0.contains("\"exit_code\":0")
+
+    let break_req = "{\"source\":\"namespace app\\npub fn f() {\\n    let p = http.Pool.new()\\n}\\n\",\"manifest\":\"Package {\\n    name: \\\"app\\\"\\n    version: \\\"0.1.0\\\"\\n    toolchain: \\\"0.0.21\\\"\\n    caps: []\\n}\\n\",\"target_version\":\"0.0.25\"}"
+    let (c1, out1, err1) = run_cli_case(["compat"], break_req)?
+    assert c1 == 1u8
+    assert err1.len() == 0u64
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"compatible\":false")
+    assert out1.contains("\"exit_code\":1")
+    assert out1.contains("COMPAT_HTTP_POOL_REMOVED")
+    assert out1.contains("COMPAT_OLD_TOOLCHAIN_PIN")
+}
+
+test "cli explain raw ANSI text, wrapper JSON, and invalid extra field" {
+    let red = make_esc_csi("31m")
+    let rst = make_esc_csi("0m")
+    let raw_ansi = "${red}[check] rejected syntax_error (app.blood:4:9): unexpected '*'${rst}\n  4 | let x = 2 ** 3\n"
+    let (c1, out1, err1) = run_cli_case(["explain"], raw_ansi)?
+    assert c1 == 1u8
+    assert err1.len() == 0u64
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"code\":\"syntax_error\"")
+    assert out1.contains("\"trap_rule\":\"TRAP_POW_OP\"")
+
+    let wrapper = "{\"text\":\"[check] rejected syntax_error (app.blood:3:5): unexpected '*'\",\"source\":\"namespace app\\npub fn f() -> u64 {\\n    2u64 ** 3u64\\n}\\n\"}"
+    let (c2, out2, err2) = run_cli_case(["explain"], wrapper)?
+    assert c2 == 1u8
+    assert err2.len() == 0u64
+    assert_valid_json(out2.trim())
+    assert out2.contains("\"trap_rule\":\"TRAP_POW_OP\"")
+    assert out2.contains("\"source_findings\":[")
+
+    let (c_bad, out_bad, err_bad) = run_cli_case(["explain"], "{\"text\":\"err\",\"extra\":1}")?
+    assert c_bad == 2u8
+    assert_valid_json(out_bad.trim())
+    assert out_bad.contains("\"exit_code\":2")
+    assert err_bad.contains("blood-preflight error:")
+}
+
+test "cli normalize clean, lint v0+v1 non-duplicated, and blood --json check" {
+    let (c0, out0, err0) = run_cli_case(["normalize"], "ok\n")?
+    assert c0 == 0u8
+    assert err0.len() == 0u64
+    assert_valid_json(out0.trim())
+    assert out0.contains("\"ok\":true")
+    assert out0.contains("\"count\":0")
+
+    let lint_v0_v1 = "{\"findings\":[{\"rule\":\"unused_local\",\"severity\":\"warning\",\"def_name\":\"x\",\"span\":{\"file\":\"a.blood\",\"line\":2,\"col\":5},\"message\":\"unused\",\"suggestion\":\"rename to _x\"}],\"diagnostics\":[{\"code\":\"unused_local\",\"severity\":\"warning\",\"symbol\":\"x\",\"span\":{\"file\":\"a.blood\",\"line\":2,\"col\":5},\"message\":\"unused\",\"fix\":\"rename to _x\"}]}"
+    let (c1, out1, err1) = run_cli_case(["normalize"], lint_v0_v1)?
+    assert c1 == 1u8
+    assert err1.len() == 0u64
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"source_format\":\"blood_lint_v0_v1\"")
+    assert out1.contains("\"count\":1")
+
+    let check_json = "{\"ok\":false,\"diagnostics\":[\"[check] rejected cannot_mutate_immutable_borrow (src/main.blood:10:5): cannot mutate\"],\"work\":99,\"causes\":[\"x\"]}"
+    let (c2, out2, err2) = run_cli_case(["normalize"], check_json)?
+    assert c2 == 1u8
+    assert err2.len() == 0u64
+    assert_valid_json(out2.trim())
+    assert out2.contains("\"source_format\":\"blood_check_json\"")
+    assert out2.contains("\"code\":\"cannot_mutate_immutable_borrow\"")
+}
+
+test "cli --session handles multi-request sequence and blank-line error without aborting" {
+    let session_in = "{\"op\":\"ping\"}\n{\"op\":\"audit\",\"source\":\"namespace p\\npub fn f() -> u64 {\\n    1u64\\n}\\n\"}\n   \n{\"op\":\"compat\",\"source\":\"namespace p\\npub fn f() {\\n    std.meta.value_stack()\\n}\\n\"}\n{\"op\":\"explain\",\"text\":\"[check] rejected syntax_error (a.blood:1:1): bad\"}\n{\"op\":\"normalize\",\"raw\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"no_project\\\",\\\"message\\\":\\\"missing\\\"}\"}\n"
+    let (code, out, err) = run_cli_case(["--session"], session_in)?
+    assert code == 0u8
+    assert err.len() == 0u64
+
+    let lines = out.lines()
+    assert lines.len() == 6u64
+    for i in 0u64..lines.len() {
+        assert_valid_json(lines[i])
+    }
+    assert lines[0u64].contains("\"op\":\"ping\"")
+    assert lines[0u64].contains("\"exit_code\":0")
+    assert lines[1u64].contains("\"verdict\":\"clean\"")
+    assert lines[1u64].contains("\"exit_code\":0")
+    assert lines[2u64].contains("\"exit_code\":2")
+    assert lines[2u64].contains("empty session request line")
+    assert lines[3u64].contains("COMPAT_META_VALUE_STACK_REMOVED")
+    assert lines[3u64].contains("\"exit_code\":1")
+    assert lines[4u64].contains("\"code\":\"syntax_error\"")
+    assert lines[4u64].contains("\"exit_code\":1")
+    assert lines[5u64].contains("\"code\":\"no_project\"")
+    assert lines[5u64].contains("\"exit_code\":1")
+}
+
+test "cli extra unexpected arg or missing arg exits 2" {
+    let (c1, out1, err1) = run_cli_case(["audit", "extra"], "{}")?
+    assert c1 == 2u8
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"exit_code\":2")
+    assert err1.contains("blood-preflight error:")
+
+    let no_args: Vec<str> = Vec.new()
+    let (c2, out2, err2) = run_cli_case(no_args, "")?
+    assert c2 == 2u8
+    assert_valid_json(out2.trim())
+    assert out2.contains("\"exit_code\":2")
+    assert err2.contains("blood-preflight error:")
+}

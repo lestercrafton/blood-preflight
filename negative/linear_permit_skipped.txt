@@ -1,0 +1,7 @@
+namespace neg
+
+pub fn skipped_permit(src: str) -> u64 {
+    let permit = core.begin_audit(1u64, src, .None, "0.0.25")
+    let id = core.AuditPermit.id(permit)
+    id
+}

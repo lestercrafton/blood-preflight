@@ -1,0 +1,11 @@
+namespace neg
+
+pub fn double_consume_token(src: str) -> u64 {
+    let permit = core.begin_audit(1u64, src, .None, "0.0.25")
+    let tok = core.checkout_habits(move permit)
+    let p1 = try { core.complete_habits(move tok)? } catch { _ => core.begin_audit(2u64, src, .None, "0.0.25") }
+    let p2 = try { core.complete_habits(move tok)? } catch { _ => core.begin_audit(3u64, src, .None, "0.0.25") }
+    let id1 = core.AuditPermit.id(p1)
+    let id2 = core.AuditPermit.id(p2)
+    id1 + id2
+}

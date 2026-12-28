@@ -1,0 +1,17 @@
+{
+  "hardware": "Apple M3 Max",
+  "cpus": 16,
+  "memory_bytes": 51539607552,
+  "memory_gib": 48.0,
+  "os": "macOS 15.8.2 (24H232)",
+  "runtimes": {
+    "blood": "blood 0.0.21 (#6a1e4800, store vintage #84dcf744)",
+    "python": "Python 3.13.1",
+    "node": "Node.js v25.4.0"
+  },
+  "warmup_items": 5,
+  "trials": 3,
+  "items_per_trial": 500,
+  "interleaved": true,
+  "fixture": "bench/fixtures/corpus_500.jsonl"
+}

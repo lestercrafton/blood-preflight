@@ -1,0 +1,1354 @@
+namespace core
+
+priv struct ManifestCapEntry {
+    pub cap: str,
+    pub line: u64,
+    pub col: u64,
+    pub snippet: str,
+}
+
+priv struct ManifestDepEntry {
+    pub name: str,
+    pub line: u64,
+    pub col: u64,
+    pub snippet: str,
+}
+
+priv struct ParsedManifest {
+    pub valid: bool,
+    pub error_line: u64,
+    pub error_col: u64,
+    pub error_snippet: str,
+    pub error_msg: str,
+    pub pkg_name: str,
+    pub caps_declared_explicit: bool,
+    pub declared_caps: Vec<ManifestCapEntry>,
+    pub test_caps: Vec<str>,
+    pub deps: Vec<ManifestDepEntry>,
+    pub test_deps: Vec<ManifestDepEntry>,
+}
+
+priv struct CapUse {
+    pub cap: str,
+    pub line: u64,
+    pub col: u64,
+    pub snippet: str,
+    pub in_test: bool,
+}
+
+priv struct LocalBinding {
+    pub depth: u32,
+    pub scope_end_idx: u64,
+    pub name: str,
+}
+
+priv fn str_vec_contains(xs: Vec<str>, target: str) -> bool {
+    let n = xs.len()
+    for i in 0u64..n {
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_unique_str(mut xs: Vec<str>, val: str) {
+    if !str_vec_contains(xs, val) {
+        xs.push(val.clone())
+    }
+}
+
+priv fn cap_entries_contain(xs: Vec<ManifestCapEntry>, cap: str) -> bool {
+    let n = xs.len()
+    for i in 0u64..n {
+        if xs[i].cap == cap {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_unique_cap_entry(
+    mut xs: Vec<ManifestCapEntry>,
+    cap: str,
+    line: u64,
+    col: u64,
+    snippet: str,
+) {
+    if !cap_entries_contain(xs, cap) {
+        xs.push(ManifestCapEntry {
+            cap: cap.clone(),
+            line: line,
+            col: col,
+            snippet: snippet.clone(),
+        })
+    }
+}
+
+priv fn dep_entries_contain(xs: Vec<ManifestDepEntry>, name: str) -> bool {
+    let n = xs.len()
+    for i in 0u64..n {
+        if xs[i].name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_unique_dep_entry(
+    mut xs: Vec<ManifestDepEntry>,
+    name: str,
+    line: u64,
+    col: u64,
+    snippet: str,
+) {
+    if !dep_entries_contain(xs, name) {
+        xs.push(ManifestDepEntry {
+            name: name.clone(),
+            line: line,
+            col: col,
+            snippet: snippet.clone(),
+        })
+    }
+}
+
+priv fn normalize_cap_token_tok(src: str, tok: LexToken) -> Option<str> {
+    let tlen = tok.end.saturating_sub(tok.start)
+    if tlen == 2u64 {
+        if tok_eq(src, tok, "Fs") { return .Some(".Fs") }
+        if tok_eq(src, tok, "Db") { return .Some(".Db") }
+    } else if tlen == 3u64 {
+        if tok_eq(src, tok, "Net") { return .Some(".Net") }
+        if tok_eq(src, tok, "Env") { return .Some(".Env") }
+        if tok_eq(src, tok, "Tty") { return .Some(".Tty") }
+        if tok_eq(src, tok, "Ffi") { return .Some(".Ffi") }
+    } else if tlen == 5u64 {
+        if tok_eq(src, tok, "Stdio") { return .Some(".Stdio") }
+        if tok_eq(src, tok, "Clock") { return .Some(".Clock") }
+    } else if tlen == 6u64 {
+        if tok_eq(src, tok, "Random") { return .Some(".Random") }
+    } else if tlen == 7u64 {
+        if tok_eq(src, tok, "Process") { return .Some(".Process") }
+    } else if tlen == 9u64 {
+        if tok_eq(src, tok, "Scheduler") { return .Some(".Scheduler") }
+    }
+    .None
+}
+
+priv fn unquote_manifest_str(raw_tok: str) -> str {
+    let n = raw_tok.len()
+    if n >= 6u64
+        && raw_tok.byte(0u64) == 34u8
+        && raw_tok.byte(1u64) == 34u8
+        && raw_tok.byte(2u64) == 34u8
+        && raw_tok.byte(n - 3u64) == 34u8
+        && raw_tok.byte(n - 2u64) == 34u8
+        && raw_tok.byte(n - 1u64) == 34u8
+    {
+        return slice_str(raw_tok, 3u64, n - 3u64)
+    }
+    if n >= 2u64 && raw_tok.byte(0u64) == 34u8 && raw_tok.byte(n - 1u64) == 34u8 {
+        let out = std.bytes.Bytes.with_capacity(n - 2u64)
+        let i: u64 = 1u64
+        let end = n - 1u64
+        while i < end {
+            let b = raw_tok.byte(i)
+            if b == 92u8 && i + 1u64 < end {
+                let nb = raw_tok.byte(i + 1u64)
+                if nb == 110u8 {
+                    out.push_byte(10u8)
+                } else if nb == 114u8 {
+                    out.push_byte(13u8)
+                } else if nb == 116u8 {
+                    out.push_byte(9u8)
+                } else {
+                    out.push_byte(nb)
+                }
+                i = i + 2u64
+            } else {
+                out.push_byte(b)
+                i = i + 1u64
+            }
+        }
+        return out.into_str_lossy()
+    }
+    raw_tok.clone()
+}
+
+priv fn is_manifest_str_closed(m: str, tok: LexToken) -> bool {
+    let n = tok.end - tok.start
+    if n < 2u64 {
+        return false
+    }
+    if m.byte(tok.start) != 34u8 {
+        return true
+    }
+    if n >= 6u64
+        && m.byte(tok.start + 1u64) == 34u8
+        && m.byte(tok.start + 2u64) == 34u8
+    {
+        return m.byte(tok.end - 1u64) == 34u8
+            && m.byte(tok.end - 2u64) == 34u8
+            && m.byte(tok.end - 3u64) == 34u8
+    }
+    if m.byte(tok.end - 1u64) != 34u8 {
+        return false
+    }
+    // Check that the closing quote is not escaped by an odd number of backslashes
+    let bs: u64 = 0u64
+    let p = tok.end - 1u64
+    while p > tok.start + 1u64 && m.byte(p - 1u64) == 92u8 {
+        bs = bs + 1u64
+        p = p - 1u64
+    }
+    (bs % 2u64) == 0u64
+}
+
+priv fn invalid_manifest(line: u64, col: u64, snippet: str, msg: str) -> ParsedManifest {
+    let empty_caps: Vec<ManifestCapEntry> = Vec.new()
+    let empty_tcaps: Vec<str> = Vec.new()
+    let empty_deps: Vec<ManifestDepEntry> = Vec.new()
+    let empty_tdeps: Vec<ManifestDepEntry> = Vec.new()
+    ParsedManifest {
+        valid: false,
+        error_line: line,
+        error_col: col,
+        error_snippet: snippet.clone(),
+        error_msg: msg.clone(),
+        pkg_name: "",
+        caps_declared_explicit: false,
+        declared_caps: move empty_caps,
+        test_caps: move empty_tcaps,
+        deps: move empty_deps,
+        test_deps: move empty_tdeps,
+    }
+}
+
+priv fn find_matching_bracket(tokens: Vec<LexToken>, open_idx: u64) -> Option<u64> {
+    let n = tokens.len()
+    if open_idx >= n || tokens[open_idx].kind != LexKind.LBracket {
+        return .None
+    }
+    let depth: i64 = 0
+    for i in open_idx..n {
+        let k = tokens[i].kind
+        if k == LexKind.LBracket {
+            depth = depth + 1
+        } else if k == LexKind.RBracket {
+            depth = depth - 1
+            if depth == 0 {
+                return .Some(i)
+            }
+            if depth < 0 {
+                return .None
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_matching_brace(tokens: Vec<LexToken>, open_idx: u64) -> Option<u64> {
+    let n = tokens.len()
+    if open_idx >= n || tokens[open_idx].kind != LexKind.LBrace {
+        return .None
+    }
+    let depth: i64 = 0
+    for i in open_idx..n {
+        let k = tokens[i].kind
+        if k == LexKind.LBrace {
+            depth = depth + 1
+        } else if k == LexKind.RBrace {
+            depth = depth - 1
+            if depth == 0 {
+                return .Some(i)
+            }
+            if depth < 0 {
+                return .None
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_dep_list(
+    m: str,
+    lex: LexerResult,
+    start_idx: u64,
+    end_idx: u64,
+    mut out: Vec<ManifestDepEntry>,
+) {
+    let tokens = lex.tokens
+    let i = start_idx + 1u64
+    while i < end_idx {
+        let t = tokens[i]
+        if t.kind == LexKind.Ident && tok_eq(m, t, "Dep") && i + 1u64 < end_idx && tokens[i + 1u64].kind == LexKind.LBrace {
+            match find_matching_brace(tokens, i + 1u64) {
+                .Some(close_b) => {
+                    let j = i + 2u64
+                    while j + 2u64 < close_b {
+                        if tokens[j].kind == LexKind.Ident
+                            && tok_eq(m, tokens[j], "name")
+                            && tokens[j + 1u64].kind == LexKind.Colon
+                            && tokens[j + 2u64].kind == LexKind.StrLit
+                        {
+                            let dep_tok = tokens[j + 2u64]
+                            let dep_name = unquote_manifest_str(tok_str(m, dep_tok))
+                            if dep_name.len() > 0u64 {
+                                let snip = token_line_snippet(m, lex, dep_tok)
+                                push_unique_dep_entry(mut out, dep_name, dep_tok.line, dep_tok.col, snip)
+                            }
+                            break
+                        }
+                        j = j + 1u64
+                    }
+                    i = close_b + 1u64
+                    continue
+                },
+                .None => {},
+            }
+        } else if t.kind == LexKind.StrLit && t.brace_depth == 1u32 {
+            let dep_name = unquote_manifest_str(tok_str(m, t))
+            if dep_name.len() > 0u64 {
+                let snip = token_line_snippet(m, lex, t)
+                push_unique_dep_entry(mut out, dep_name, t.line, t.col, snip)
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+priv fn parse_package_manifest(m: str) -> ParsedManifest {
+    let trimmed = m.trim()
+    if trimmed.len() == 0u64 {
+        return invalid_manifest(1u64, 1u64, "", "manifest package.blood is empty")
+    }
+    let lex = lex_source(m)
+    let tokens = lex.tokens
+    let n = tokens.len()
+    if n < 3u64 {
+        return invalid_manifest(1u64, 1u64, truncate_snippet(m), "manifest missing 'Package { ... }' block")
+    }
+
+    // Check balanced delimiters and closed strings across entire manifest
+    let bal_brace: i64 = 0
+    let bal_bracket: i64 = 0
+    let bal_paren: i64 = 0
+    for ti in 0u64..n {
+        let tok = tokens[ti]
+        if tok.kind == LexKind.StrLit {
+            if !is_manifest_str_closed(m, tok) {
+                let snip = token_line_snippet(m, lex, tok)
+                return invalid_manifest(tok.line, tok.col, snip, "unterminated string literal in package.blood")
+            }
+        } else if tok.kind == LexKind.LBrace {
+            bal_brace = bal_brace + 1
+        } else if tok.kind == LexKind.RBrace {
+            bal_brace = bal_brace - 1
+            if bal_brace < 0 {
+                let snip = token_line_snippet(m, lex, tok)
+                return invalid_manifest(tok.line, tok.col, snip, "unexpected '}' in package.blood")
+            }
+        } else if tok.kind == LexKind.LBracket {
+            bal_bracket = bal_bracket + 1
+        } else if tok.kind == LexKind.RBracket {
+            bal_bracket = bal_bracket - 1
+            if bal_bracket < 0 {
+                let snip = token_line_snippet(m, lex, tok)
+                return invalid_manifest(tok.line, tok.col, snip, "unexpected ']' in package.blood")
+            }
+        } else if tok.kind == LexKind.LParen {
+            bal_paren = bal_paren + 1
+        } else if tok.kind == LexKind.RParen {
+            bal_paren = bal_paren - 1
+            if bal_paren < 0 {
+                let snip = token_line_snippet(m, lex, tok)
+                return invalid_manifest(tok.line, tok.col, snip, "unexpected ')' in package.blood")
+            }
+        }
+    }
+    if bal_brace != 0 || bal_bracket != 0 || bal_paren != 0 {
+        let last_tok = tokens[n - 1u64]
+        let snip = token_line_snippet(m, lex, last_tok)
+        return invalid_manifest(last_tok.line, last_tok.col, snip, "unclosed delimiter in package.blood")
+    }
+
+    if tokens[0u64].kind != LexKind.Ident || !tok_eq(m, tokens[0u64], "Package") || tokens[1u64].kind != LexKind.LBrace {
+        let t0 = tokens[0u64]
+        let snip = token_line_snippet(m, lex, t0)
+        return invalid_manifest(t0.line, t0.col, snip, "manifest must start with 'Package { ... }'")
+    }
+
+    let root_close = match find_matching_brace(tokens, 1u64) {
+        .Some(c) => c,
+        .None => {
+            let t1 = tokens[1u64]
+            let snip = token_line_snippet(m, lex, t1)
+            return invalid_manifest(t1.line, t1.col, snip, "unclosed 'Package {' block")
+        },
+    }
+    if root_close + 1u64 != n {
+        let extra = tokens[root_close + 1u64]
+        let snip = token_line_snippet(m, lex, extra)
+        return invalid_manifest(extra.line, extra.col, snip, "unexpected tokens after closing '}' of Package manifest")
+    }
+
+    let pkg_name = ""
+    let has_name = false
+    let caps_declared_explicit = false
+    let declared_caps: Vec<ManifestCapEntry> = Vec.new()
+    let test_caps: Vec<str> = Vec.new()
+    let deps: Vec<ManifestDepEntry> = Vec.new()
+    let test_deps: Vec<ManifestDepEntry> = Vec.new()
+
+    let i: u64 = 2u64
+    while i < root_close {
+        let tok = tokens[i]
+        if tok.brace_depth == 1u32 && tok.bracket_depth == 0u32 && tok.kind == LexKind.Ident
+            && i + 1u64 < root_close && tokens[i + 1u64].kind == LexKind.Colon
+        {
+            let val_idx = i + 2u64
+            if val_idx >= root_close {
+                let snip = token_line_snippet(m, lex, tok)
+                return invalid_manifest(tok.line, tok.col, snip, "missing value after ':' in package.blood")
+            }
+            if tok_eq(m, tok, "name") {
+                let vt = tokens[val_idx]
+                if vt.kind != LexKind.StrLit {
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'name' must be a string literal")
+                }
+                let uname = unquote_manifest_str(tok_str(m, vt))
+                if uname.len() == 0u64 {
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'name' must not be empty")
+                }
+                pkg_name = move uname
+                has_name = true
+                i = val_idx + 1u64
+                continue
+            } else if tok_eq(m, tok, "caps") {
+                if tokens[val_idx].kind != LexKind.LBracket {
+                    let vt = tokens[val_idx]
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'caps' must be a bracketed list [...]")
+                }
+                let close_b = match find_matching_bracket(tokens, val_idx) {
+                    .Some(c) => c,
+                    .None => {
+                        let vt = tokens[val_idx]
+                        let snip = token_line_snippet(m, lex, vt)
+                        return invalid_manifest(vt.line, vt.col, snip, "unclosed 'caps: [...]' list")
+                    },
+                }
+                caps_declared_explicit = true
+                let k = val_idx + 1u64
+                while k + 1u64 < close_b {
+                    if tokens[k].kind == LexKind.Dot && tokens[k + 1u64].kind == LexKind.Ident {
+                        match normalize_cap_token_tok(m, tokens[k + 1u64]) {
+                            .Some(canon) => {
+                                let snip = token_line_snippet(m, lex, tokens[k])
+                                push_unique_cap_entry(mut declared_caps, canon, tokens[k].line, tokens[k].col, snip)
+                            },
+                            .None => {},
+                        }
+                        k = k + 2u64
+                    } else {
+                        k = k + 1u64
+                    }
+                }
+                i = close_b + 1u64
+                continue
+            } else if tok_eq(m, tok, "test_caps") {
+                if tokens[val_idx].kind != LexKind.LBracket {
+                    let vt = tokens[val_idx]
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'test_caps' must be a bracketed list [...]")
+                }
+                let close_b = match find_matching_bracket(tokens, val_idx) {
+                    .Some(c) => c,
+                    .None => {
+                        let vt = tokens[val_idx]
+                        let snip = token_line_snippet(m, lex, vt)
+                        return invalid_manifest(vt.line, vt.col, snip, "unclosed 'test_caps: [...]' list")
+                    },
+                }
+                let k = val_idx + 1u64
+                while k + 1u64 < close_b {
+                    if tokens[k].kind == LexKind.Dot && tokens[k + 1u64].kind == LexKind.Ident {
+                        match normalize_cap_token_tok(m, tokens[k + 1u64]) {
+                            .Some(canon) => push_unique_str(mut test_caps, canon),
+                            .None => {},
+                        }
+                        k = k + 2u64
+                    } else {
+                        k = k + 1u64
+                    }
+                }
+                i = close_b + 1u64
+                continue
+            } else if tok_eq(m, tok, "deps") {
+                if tokens[val_idx].kind != LexKind.LBracket {
+                    let vt = tokens[val_idx]
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'deps' must be a bracketed list [...]")
+                }
+                let close_b = match find_matching_bracket(tokens, val_idx) {
+                    .Some(c) => c,
+                    .None => {
+                        let vt = tokens[val_idx]
+                        let snip = token_line_snippet(m, lex, vt)
+                        return invalid_manifest(vt.line, vt.col, snip, "unclosed 'deps: [...]' list")
+                    },
+                }
+                parse_dep_list(m, lex, val_idx, close_b, mut deps)
+                i = close_b + 1u64
+                continue
+            } else if tok_eq(m, tok, "test_deps") {
+                if tokens[val_idx].kind != LexKind.LBracket {
+                    let vt = tokens[val_idx]
+                    let snip = token_line_snippet(m, lex, vt)
+                    return invalid_manifest(vt.line, vt.col, snip, "Package 'test_deps' must be a bracketed list [...]")
+                }
+                let close_b = match find_matching_bracket(tokens, val_idx) {
+                    .Some(c) => c,
+                    .None => {
+                        let vt = tokens[val_idx]
+                        let snip = token_line_snippet(m, lex, vt)
+                        return invalid_manifest(vt.line, vt.col, snip, "unclosed 'test_deps: [...]' list")
+                    },
+                }
+                parse_dep_list(m, lex, val_idx, close_b, mut test_deps)
+                i = close_b + 1u64
+                continue
+            } else if tok_eq(m, tok, "ffi") || tok_eq(m, tok, "allow_ffi") {
+                let vt = tokens[val_idx]
+                if vt.kind == LexKind.Ident && tok_eq(m, vt, "true") {
+                    let snip = token_line_snippet(m, lex, tok)
+                    push_unique_cap_entry(mut declared_caps, ".Ffi", tok.line, tok.col, snip)
+                } else if vt.kind == LexKind.LBrace {
+                    match find_matching_brace(tokens, val_idx) {
+                        .Some(close_b) => {
+                            let snip = token_line_snippet(m, lex, tok)
+                            push_unique_cap_entry(mut declared_caps, ".Ffi", tok.line, tok.col, snip)
+                            i = close_b + 1u64
+                            continue
+                        },
+                        .None => {},
+                    }
+                }
+            } else if tok_eq(m, tok, "allow_callbacks") {
+                let vt = tokens[val_idx]
+                if vt.kind == LexKind.LBracket {
+                    match find_matching_bracket(tokens, val_idx) {
+                        .Some(close_b) => {
+                            if close_b > val_idx + 1u64 {
+                                let snip = token_line_snippet(m, lex, tok)
+                                push_unique_cap_entry(mut declared_caps, ".Ffi", tok.line, tok.col, snip)
+                            }
+                            i = close_b + 1u64
+                            continue
+                        },
+                        .None => {},
+                    }
+                }
+            }
+        }
+        i = i + 1u64
+    }
+
+    if !has_name {
+        let t0 = tokens[0u64]
+        let snip = token_line_snippet(m, lex, t0)
+        return invalid_manifest(t0.line, t0.col, snip, "Package manifest missing required 'name: \"...\"' field")
+    }
+
+    ParsedManifest {
+        valid: true,
+        error_line: 0u64,
+        error_col: 0u64,
+        error_snippet: "",
+        error_msg: "",
+        pkg_name: move pkg_name,
+        caps_declared_explicit: caps_declared_explicit,
+        declared_caps: move declared_caps,
+        test_caps: move test_caps,
+        deps: move deps,
+        test_deps: move test_deps,
+    }
+}
+
+priv fn is_simulated_test_variant_tok(src: str, tok: LexToken) -> bool {
+    let tlen = tok.end.saturating_sub(tok.start)
+    if tlen < 3u64 || tlen > 14u64 {
+        return false
+    }
+    tok_eq(src, tok, "MemFs")
+        || tok_eq(src, tok, "Capture")
+        || tok_eq(src, tok, "CaptureControl")
+        || tok_eq(src, tok, "Null")
+        || tok_eq(src, tok, "Test")
+        || tok_eq(src, tok, "TestControl")
+        || tok_eq(src, tok, "Fixed")
+        || tok_eq(src, tok, "FixedControl")
+        || tok_eq(src, tok, "Empty")
+        || tok_eq(src, tok, "Mock")
+        || tok_eq(src, tok, "MockControl")
+        || tok_eq(src, tok, "Mem")
+        || tok_eq(src, tok, "InMemory")
+        || tok_eq(src, tok, "Fake")
+        || tok_eq(src, tok, "Stub")
+        || tok_eq(src, tok, "Recording")
+        || tok_eq(src, tok, "Replay")
+}
+
+priv fn is_ecosystem_package_tok(src: str, tok: LexToken) -> bool {
+    let tlen = tok.end.saturating_sub(tok.start)
+    if tlen < 2u64 || tlen > 11u64 {
+        return false
+    }
+    if tlen == 2u64 {
+        return tok_eq(src, tok, "md") || tok_eq(src, tok, "xz") || tok_eq(src, tok, "kv")
+            || tok_eq(src, tok, "pg") || tok_eq(src, tok, "ui") || tok_eq(src, tok, "vt")
+    }
+    if tlen == 3u64 {
+        return tok_eq(src, tok, "csv") || tok_eq(src, tok, "pdf") || tok_eq(src, tok, "xml")
+            || tok_eq(src, tok, "lz4") || tok_eq(src, tok, "tar") || tok_eq(src, tok, "zip")
+            || tok_eq(src, tok, "sql") || tok_eq(src, tok, "jwt") || tok_eq(src, tok, "tls")
+            || tok_eq(src, tok, "bls") || tok_eq(src, tok, "kzg") || tok_eq(src, tok, "tui")
+            || tok_eq(src, tok, "pty") || tok_eq(src, tok, "gpu") || tok_eq(src, tok, "svg")
+            || tok_eq(src, tok, "abi") || tok_eq(src, tok, "git") || tok_eq(src, tok, "jni")
+            || tok_eq(src, tok, "log")
+    }
+    if tlen == 4u64 {
+        return tok_eq(src, tok, "cbor") || tok_eq(src, tok, "gguf") || tok_eq(src, tok, "toml")
+            || tok_eq(src, tok, "yaml") || tok_eq(src, tok, "grpc") || tok_eq(src, tok, "http")
+            || tok_eq(src, tok, "quic") || tok_eq(src, tok, "ansi") || tok_eq(src, tok, "diff")
+            || tok_eq(src, tok, "blas") || tok_eq(src, tok, "math") || tok_eq(src, tok, "pool")
+            || tok_eq(src, tok, "trie") || tok_eq(src, tok, "uint") || tok_eq(src, tok, "ffv1")
+            || tok_eq(src, tok, "flac") || tok_eq(src, tok, "time") || tok_eq(src, tok, "objc")
+            || tok_eq(src, tok, "otel") || tok_eq(src, tok, "walk") || tok_eq(src, tok, "core")
+    }
+    if tlen == 5u64 {
+        return tok_eq(src, tok, "arrow") || tok_eq(src, tok, "proto") || tok_eq(src, tok, "redis")
+            || tok_eq(src, tok, "fuzzy") || tok_eq(src, tok, "regex") || tok_eq(src, tok, "cache")
+            || tok_eq(src, tok, "graph") || tok_eq(src, tok, "audio") || tok_eq(src, tok, "color")
+            || tok_eq(src, tok, "image") || tok_eq(src, tok, "noise") || tok_eq(src, tok, "watch")
+    }
+    if tlen == 6u64 {
+        return tok_eq(src, tok, "config") || tok_eq(src, tok, "semver") || tok_eq(src, tok, "brotli")
+            || tok_eq(src, tok, "snappy") || tok_eq(src, tok, "syntax") || tok_eq(src, tok, "bitmap")
+            || tok_eq(src, tok, "kmeans") || tok_eq(src, tok, "sketch") || tok_eq(src, tok, "merkle")
+            || tok_eq(src, tok, "motion") || tok_eq(src, tok, "shader") || tok_eq(src, tok, "binfmt")
+            || tok_eq(src, tok, "verify")
+    }
+    if tlen == 7u64 {
+        return tok_eq(src, tok, "mermaid") || tok_eq(src, tok, "msgpack") || tok_eq(src, tok, "parquet")
+            || tok_eq(src, tok, "bsqlite") || tok_eq(src, tok, "jsonrpc") || tok_eq(src, tok, "grammar")
+            || tok_eq(src, tok, "decimal") || tok_eq(src, tok, "metrics")
+    }
+    if tlen == 8u64 {
+        return tok_eq(src, tok, "rational") || tok_eq(src, tok, "schedule")
+            || tok_eq(src, tok, "terminal") || tok_eq(src, tok, "timeline")
+    }
+    if tlen == 9u64 {
+        return tok_eq(src, tok, "ratelimit") || tok_eq(src, tok, "secp256k1")
+            || tok_eq(src, tok, "materials")
+    }
+    if tlen == 10u64 {
+        return tok_eq(src, tok, "blood_core")
+    }
+    tok_eq(src, tok, "tree_sitter")
+}
+
+priv fn add_eco_binding(
+    source: str,
+    mut bindings: Vec<LocalBinding>,
+    depth: u32,
+    scope_end_idx: u64,
+    tok: LexToken,
+) {
+    if is_ecosystem_package_tok(source, tok) {
+        bindings.push(LocalBinding {
+            depth: depth,
+            scope_end_idx: scope_end_idx,
+            name: tok_str(source, tok),
+        })
+    }
+}
+
+priv fn pkg_root_name(name: str) -> str {
+    let n = name.len()
+    for i in 0u64..n {
+        if name.byte(i) == 46u8 {
+            return slice_str(name, 0u64, i)
+        }
+    }
+    name.clone()
+}
+
+priv fn is_bound_local(bindings: Vec<LocalBinding>, name: str) -> bool {
+    let n = bindings.len()
+    for i in 0u64..n {
+        if bindings[i].name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pop_expired_bindings(mut bindings: Vec<LocalBinding>, depth: u32, tok_idx: u64) {
+    if bindings.is_empty() {
+        return
+    }
+    bindings.retain { b =>
+        if b.scope_end_idx > 0u64 {
+            tok_idx <= b.scope_end_idx
+        } else {
+            b.depth <= depth
+        }
+    }
+}
+
+priv fn bind_pattern_range(
+    source: str,
+    tokens: Vec<LexToken>,
+    pat_start: u64,
+    pat_end: u64,
+    base_bd: u32,
+    base_pd: u32,
+    bind_depth: u32,
+    scope_end_idx: u64,
+    mut bindings: Vec<LocalBinding>,
+) {
+    let k = pat_start
+    while k < pat_end {
+        let pt = tokens[k]
+        if pt.kind == LexKind.Ident {
+            if tok_eq(source, pt, "if") && pt.brace_depth == base_bd && pt.paren_depth == base_pd {
+                break
+            }
+            if !tok_eq(source, pt, "mut") && !tok_eq(source, pt, "move") && !tok_eq(source, pt, "_") {
+                let prev_dot_or_cc = if k > 0u64 {
+                    tokens[k - 1u64].kind == LexKind.Dot || tokens[k - 1u64].kind == LexKind.ColonColon
+                } else {
+                    false
+                }
+                let next_k = if k + 1u64 < pat_end { tokens[k + 1u64].kind } else { LexKind.Other }
+                let next_is_qualifier = next_k == LexKind.Dot
+                    || next_k == LexKind.LParen
+                    || next_k == LexKind.LBrace
+                    || next_k == LexKind.ColonColon
+                if !prev_dot_or_cc && !next_is_qualifier {
+                    let prev_is_colon = k > pat_start && tokens[k - 1u64].kind == LexKind.Colon
+                    let in_struct_pat = pt.brace_depth > base_bd
+                    let skip_struct_field = in_struct_pat && next_k == LexKind.Colon
+                    let skip_type_annot = !in_struct_pat && prev_is_colon
+                    if !skip_struct_field && !skip_type_annot {
+                        add_eco_binding(source, mut bindings, bind_depth, scope_end_idx, pt)
+                    }
+                }
+            }
+        }
+        k = k + 1u64
+    }
+}
+
+priv fn find_body_brace_after(
+    source: str,
+    tokens: Vec<LexToken>,
+    start_idx: u64,
+    target_bd: u32,
+) -> Option<(u64, u64)> {
+    let n = tokens.len()
+    let p = start_idx
+    while p < n {
+        let pt = tokens[p]
+        if pt.brace_depth < target_bd {
+            return .None
+        }
+        if pt.brace_depth == target_bd {
+            if pt.kind == LexKind.Semi {
+                return .None
+            }
+            if pt.kind == LexKind.Ident
+                && (tok_eq(source, pt, "fn") || tok_eq(source, pt, "pub") || tok_eq(source, pt, "priv")
+                    || tok_eq(source, pt, "struct") || tok_eq(source, pt, "enum") || tok_eq(source, pt, "test"))
+            {
+                return .None
+            }
+            if pt.kind == LexKind.LBrace {
+                let is_clause_brace = if p > start_idx && tokens[p - 1u64].kind == LexKind.Ident {
+                    let prev = tokens[p - 1u64]
+                    tok_eq(source, prev, "needs")
+                        || tok_eq(source, prev, "fails")
+                        || tok_eq(source, prev, "from")
+                        || tok_eq(source, prev, "ensures")
+                } else {
+                    false
+                }
+                if is_clause_brace {
+                    match find_matching_brace(tokens, p) {
+                        .Some(cb) => {
+                            p = cb + 1u64
+                            continue
+                        },
+                        .None => return .None,
+                    }
+                }
+                match find_matching_brace(tokens, p) {
+                    .Some(cb) => return .Some((p, cb)),
+                    .None => return .None,
+                }
+            }
+        }
+        p = p + 1u64
+    }
+    .None
+}
+
+priv fn record_cap_use(
+    mut uses: Vec<CapUse>,
+    cap: str,
+    line: u64,
+    col: u64,
+    snippet: str,
+    in_test: bool,
+) {
+    uses.push(CapUse {
+        cap: cap.clone(),
+        line: line,
+        col: col,
+        snippet: snippet.clone(),
+        in_test: in_test,
+    })
+}
+
+priv fn extract_namespace_root(source: str, lex: LexerResult) -> str {
+    let tokens = lex.tokens
+    let n = tokens.len()
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let t = tokens[i]
+        if t.brace_depth == 0u32 && t.kind == LexKind.Ident && tok_eq(source, t, "namespace") {
+            let nt = tokens[i + 1u64]
+            if nt.kind == LexKind.Ident {
+                return tok_str(source, nt)
+            }
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+priv fn is_dep_declared(all_deps: Vec<str>, pkg: str, member: str) -> bool {
+    if str_vec_contains(all_deps, pkg) {
+        return true
+    }
+    let dotted = pkg.clone()
+    dotted.push(".")
+    dotted.push(member)
+    str_vec_contains(all_deps, dotted)
+}
+
+pub fn scan_caps_and_deps(
+    source: str,
+    lex: LexerResult,
+    manifest: Option<str>,
+    file_name: str,
+    mut findings: Vec<Finding>,
+) -> CapsAuditSummary {
+    let manifest_text = match manifest {
+        .Some(m) => m,
+        .None => return empty_caps_summary(),
+    }
+
+    let pm = parse_package_manifest(manifest_text)
+    if !pm.valid {
+        findings.push(make_finding(
+            "CAPS_MANIFEST_INVALID",
+            Stage.Caps,
+            "error",
+            "package.blood",
+            pm.error_line,
+            pm.error_col,
+            pm.error_snippet,
+            pm.error_msg,
+            "Provide a valid Package { name: \"...\", caps: [...] } manifest in package.blood.",
+        ))
+        let s = empty_caps_summary()
+        s.manifest_present = true
+        return s
+    }
+
+    let declared_caps_list: Vec<str> = Vec.new()
+    for ci in 0u64..pm.declared_caps.len() {
+        push_unique_str(mut declared_caps_list, pm.declared_caps[ci].cap)
+    }
+
+    let all_declared_deps: Vec<str> = Vec.new()
+    for di in 0u64..pm.deps.len() {
+        push_unique_str(mut all_declared_deps, pm.deps[di].name)
+    }
+    for tdi in 0u64..pm.test_deps.len() {
+        let td = pm.test_deps[tdi]
+        if dep_entries_contain(pm.deps, td.name) {
+            findings.push(make_finding(
+                "DEPS_DUPLICATE",
+                Stage.Caps,
+                "error",
+                "package.blood",
+                td.line,
+                td.col,
+                td.snippet,
+                "Dependency '${td.name}' appears in both 'deps' and 'test_deps'.",
+                "Remove '${td.name}' from 'test_deps' (regular 'deps' are already available to tests).",
+            ))
+        }
+        push_unique_str(mut all_declared_deps, td.name)
+    }
+
+    if !pm.caps_declared_explicit {
+        findings.push(make_finding(
+            "CAPS_OMITTED",
+            Stage.Caps,
+            "warning",
+            "package.blood",
+            1u64,
+            1u64,
+            truncate_snippet(manifest_text),
+            "Package '${pm.pkg_name}' omits explicit 'caps: [...]' declaration (unrestricted capability authority).",
+            "Add an explicit 'caps: [...]' list (or 'caps: []' for pure packages) in package.blood.",
+        ))
+    }
+
+    let ns_root = extract_namespace_root(source, lex)
+    let pkg_name_root = pkg_root_name(pm.pkg_name)
+
+    let cap_uses: Vec<CapUse> = Vec.with_capacity(8u64)
+    let bindings: Vec<LocalBinding> = Vec.with_capacity(8u64)
+    let unlisted_seen: Vec<str> = Vec.new()
+
+    let tokens = lex.tokens
+    let n = tokens.len()
+    let in_test_block = false
+    let test_end_idx: u64 = 0u64
+    let i: u64 = 0u64
+
+    while i < n {
+        let tok = tokens[i]
+        if in_test_block && i > test_end_idx {
+            in_test_block = false
+        }
+        pop_expired_bindings(mut bindings, tok.brace_depth, i)
+
+        // Check for match-arm / closure patterns `... => ...` starting at boundary
+        let at_arm_boundary = if i == 0u64 {
+            false
+        } else {
+            let pk = tokens[i - 1u64].kind
+            pk == LexKind.LBrace || pk == LexKind.Comma || pk == LexKind.Semi || pk == LexKind.Pipe
+        }
+        if at_arm_boundary {
+            let base_bd = tok.brace_depth
+            let base_pd = tok.paren_depth
+            let base_kd = tok.bracket_depth
+            let scan = i
+            while scan < n {
+                let st = tokens[scan]
+                if st.brace_depth < base_bd || st.paren_depth < base_pd || st.bracket_depth < base_kd {
+                    break
+                }
+                if st.brace_depth == base_bd && st.paren_depth == base_pd && st.bracket_depth == base_kd {
+                    if st.kind == LexKind.FatArrow {
+                        // Compute end of arm/closure body
+                        let arm_end: u64 = 0u64
+                        let bind_depth = base_bd
+                        if scan + 1u64 < n && tokens[scan + 1u64].kind == LexKind.LBrace {
+                            match find_matching_brace(tokens, scan + 1u64) {
+                                .Some(cb) => {
+                                    arm_end = cb
+                                    bind_depth = base_bd.saturating_add(1u32)
+                                },
+                                .None => {},
+                            }
+                        } else {
+                            let e = scan + 1u64
+                            while e < n {
+                                let et = tokens[e]
+                                if et.brace_depth < base_bd || et.paren_depth < base_pd || et.bracket_depth < base_kd {
+                                    arm_end = if e > 0u64 { e - 1u64 } else { scan }
+                                    break
+                                }
+                                if et.brace_depth == base_bd && et.paren_depth == base_pd && et.bracket_depth == base_kd
+                                    && (et.kind == LexKind.Comma || et.kind == LexKind.Semi)
+                                {
+                                    arm_end = e
+                                    break
+                                }
+                                e = e + 1u64
+                            }
+                            if arm_end == 0u64 {
+                                arm_end = n - 1u64
+                            }
+                        }
+                        if arm_end > 0u64 {
+                            bind_pattern_range(source, tokens, i, scan, base_bd, base_pd, bind_depth, arm_end, mut bindings)
+                        }
+                        break
+                    }
+                    if st.kind == LexKind.Comma || st.kind == LexKind.Semi || st.kind == LexKind.Eq {
+                        break
+                    }
+                    if st.kind == LexKind.Ident && (tok_eq(source, st, "fn") || tok_eq(source, st, "let")
+                        || tok_eq(source, st, "for") || tok_eq(source, st, "while") || tok_eq(source, st, "return"))
+                    {
+                        break
+                    }
+                }
+                scan = scan + 1u64
+            }
+        }
+
+        // Track top-level test "..." { ... } blocks
+        if !in_test_block
+            && tok.brace_depth == 0u32
+            && tok.kind == LexKind.Ident
+            && tok_eq(source, tok, "test")
+            && i + 1u64 < n
+            && tokens[i + 1u64].kind == LexKind.StrLit
+        {
+            // Find opening '{' of test body (skip optional (seed: u64) / needs { ... })
+            let probe = i + 2u64
+            while probe < n {
+                let pt = tokens[probe]
+                if pt.kind == LexKind.Ident && tok_eq(source, pt, "needs") && probe + 1u64 < n && tokens[probe + 1u64].kind == LexKind.LBrace {
+                    match find_matching_brace(tokens, probe + 1u64) {
+                        .Some(cb) => {
+                            probe = cb + 1u64
+                            continue
+                        },
+                        .None => break,
+                    }
+                }
+                if pt.kind == LexKind.LBrace && pt.brace_depth == 0u32 {
+                    match find_matching_brace(tokens, probe) {
+                        .Some(cb) => {
+                            in_test_block = true
+                            test_end_idx = cb
+                        },
+                        .None => {},
+                    }
+                    break
+                }
+                if pt.kind == LexKind.Ident && (tok_eq(source, pt, "fn") || tok_eq(source, pt, "pub") || tok_eq(source, pt, "priv")) {
+                    break
+                }
+                probe = probe + 1u64
+            }
+        }
+
+        // Track local variable / parameter / type bindings to prevent DEPS_UNLISTED_PACKAGE FPs
+        if tok.kind == LexKind.Ident {
+            if tok_eq(source, tok, "let") && i + 1u64 < n {
+                let j = i + 1u64
+                if j < n && tokens[j].kind == LexKind.Ident && tok_eq(source, tokens[j], "mut") {
+                    j = j + 1u64
+                }
+                let pat_end = j
+                while pat_end < n {
+                    let bt = tokens[pat_end]
+                    if bt.kind == LexKind.Eq || bt.kind == LexKind.Semi {
+                        break
+                    }
+                    if bt.kind == LexKind.Colon && bt.brace_depth == tok.brace_depth && bt.paren_depth == tok.paren_depth {
+                        break
+                    }
+                    if bt.kind == LexKind.Ident && (tok_eq(source, bt, "fn") || tok_eq(source, bt, "pub") || tok_eq(source, bt, "priv") || tok_eq(source, bt, "test")) {
+                        break
+                    }
+                    pat_end = pat_end + 1u64
+                }
+                bind_pattern_range(source, tokens, j, pat_end, tok.brace_depth, tok.paren_depth, tok.brace_depth, 0u64, mut bindings)
+            } else if tok_eq(source, tok, "for") && i + 1u64 < n {
+                let j = i + 1u64
+                while j < n {
+                    let bt = tokens[j]
+                    if (bt.kind == LexKind.Ident && tok_eq(source, bt, "in")) || bt.kind == LexKind.LBrace {
+                        break
+                    }
+                    j = j + 1u64
+                }
+                if j < n && tokens[j].kind == LexKind.Ident && tok_eq(source, tokens[j], "in") {
+                    match find_body_brace_after(source, tokens, j + 1u64, tok.brace_depth) {
+                        .Some((_, body_end)) => {
+                            bind_pattern_range(source, tokens, i + 1u64, j, tok.brace_depth, tok.paren_depth, tok.brace_depth.saturating_add(1u32), body_end, mut bindings)
+                        },
+                        .None => {},
+                    }
+                }
+            } else if tok_eq(source, tok, "is") && i + 1u64 < n {
+                match find_body_brace_after(source, tokens, i + 1u64, tok.brace_depth) {
+                    .Some((body_open, body_end)) => {
+                        bind_pattern_range(source, tokens, i + 1u64, body_open, tok.brace_depth, tok.paren_depth, tok.brace_depth.saturating_add(1u32), body_end, mut bindings)
+                    },
+                    .None => {},
+                }
+            } else if (tok_eq(source, tok, "fn") || tok_eq(source, tok, "struct") || tok_eq(source, tok, "enum")
+                || tok_eq(source, tok, "type") || tok_eq(source, tok, "const") || tok_eq(source, tok, "service")
+                || tok_eq(source, tok, "layer")) && i + 1u64 < n
+            {
+                let nt = tokens[i + 1u64]
+                if nt.kind == LexKind.Ident {
+                    add_eco_binding(source, mut bindings, tok.brace_depth, 0u64, nt)
+                }
+                if tok_eq(source, tok, "fn") {
+                    // Find '(' and extract parameter names before ':'
+                    let p = i + 2u64
+                    while p < n && tokens[p].kind != LexKind.LParen && tokens[p].kind != LexKind.LBrace && tokens[p].kind != LexKind.Semi {
+                        p = p + 1u64
+                    }
+                    if p < n && tokens[p].kind == LexKind.LParen {
+                        let base_pd = tokens[p].paren_depth
+                        let q = p + 1u64
+                        while q < n && tokens[q].paren_depth > base_pd {
+                            q = q + 1u64
+                        }
+                        if q < n && tokens[q].kind == LexKind.RParen {
+                            match find_body_brace_after(source, tokens, q + 1u64, tok.brace_depth) {
+                                .Some((_, body_end)) => {
+                                    let r = p + 1u64
+                                    while r < q {
+                                        if tokens[r].kind == LexKind.Ident
+                                            && r + 1u64 < q
+                                            && tokens[r + 1u64].kind == LexKind.Colon
+                                            && tokens[r].paren_depth == base_pd + 1u32
+                                        {
+                                            add_eco_binding(source, mut bindings, tok.brace_depth.saturating_add(1u32), body_end, tokens[r])
+                                        }
+                                        r = r + 1u64
+                                    }
+                                },
+                                .None => {},
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Check `@export` -> .Ffi
+        if tok.kind == LexKind.At && i + 1u64 < n && tokens[i + 1u64].kind == LexKind.Ident && tok_eq(source, tokens[i + 1u64], "export") {
+            let snip = token_line_snippet(source, lex, tok)
+            record_cap_use(mut cap_uses, ".Ffi", tok.line, tok.col, snip, in_test_block)
+            i = i + 2u64
+            continue
+        }
+
+        // Check `extern service` / `extern fn` -> .Ffi
+        if tok.kind == LexKind.Ident && tok_eq(source, tok, "extern") && i + 1u64 < n {
+            let nt = tokens[i + 1u64]
+            if (nt.kind == LexKind.Ident && (tok_eq(source, nt, "service") || tok_eq(source, nt, "fn")))
+                || nt.kind == LexKind.StrLit
+            {
+                let snip = token_line_snippet(source, lex, tok)
+                record_cap_use(mut cap_uses, ".Ffi", tok.line, tok.col, snip, in_test_block)
+                i = i + 2u64
+                continue
+            }
+        }
+
+        // Check dotted chains starting at a root Ident (not preceded by '.' or '::')
+        let prev_is_dot_or_cc = if i > 0u64 {
+            tokens[i - 1u64].kind == LexKind.Dot || tokens[i - 1u64].kind == LexKind.ColonColon
+        } else {
+            false
+        }
+        let prev_is_ns = if i > 0u64 {
+            tokens[i - 1u64].kind == LexKind.Ident && tok_eq(source, tokens[i - 1u64], "namespace")
+        } else {
+            false
+        }
+
+        if tok.kind == LexKind.Ident && !prev_is_dot_or_cc && !prev_is_ns
+            && i + 2u64 < n
+            && tokens[i + 1u64].kind == LexKind.Dot
+            && tokens[i + 2u64].kind == LexKind.Ident
+        {
+            let t_seg1 = tokens[i + 2u64]
+            let has_seg2 = i + 4u64 < n && tokens[i + 3u64].kind == LexKind.Dot && tokens[i + 4u64].kind == LexKind.Ident
+
+            if tok_eq(source, tok, "std") {
+                if tok_eq(source, t_seg1, "sys") && has_seg2 {
+                    let t_seg2 = tokens[i + 4u64]
+                    let is_sim = false
+                    if in_test_block {
+                        if tok_eq(source, t_seg2, "MemFs") {
+                            is_sim = true
+                        } else if i + 6u64 < n && tokens[i + 5u64].kind == LexKind.Dot && tokens[i + 6u64].kind == LexKind.Ident {
+                            is_sim = is_simulated_test_variant_tok(source, tokens[i + 6u64])
+                        }
+                    }
+                    if tok_eq(source, t_seg2, "MemFs") || is_sim {
+                        // Simulated test layer inside test "..." { ... }
+                    } else if tok_eq(source, t_seg2, "Fs") || tok_eq(source, t_seg2, "write_text") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Fs", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Net") || tok_eq(source, t_seg2, "Dns") || tok_eq(source, t_seg2, "Poll") || tok_eq(source, t_seg2, "Unix") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Net", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Process") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Process", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Env") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Env", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Stdio") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Stdio", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Tty") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Tty", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Clock") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Clock", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Random") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Random", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Db") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Db", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Scheduler") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Scheduler", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Host") && !in_test_block {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Fs", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Net", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Process", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Env", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Stdio", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Clock", tok.line, tok.col, snip, in_test_block)
+                        record_cap_use(mut cap_uses, ".Random", tok.line, tok.col, snip, in_test_block)
+                    }
+                } else if tok_eq(source, t_seg1, "fs_ops") {
+                    let snip = token_line_snippet(source, lex, tok)
+                    record_cap_use(mut cap_uses, ".Fs", tok.line, tok.col, snip, in_test_block)
+                } else if tok_eq(source, t_seg1, "net") {
+                    let snip = token_line_snippet(source, lex, tok)
+                    record_cap_use(mut cap_uses, ".Net", tok.line, tok.col, snip, in_test_block)
+                } else if has_seg2 && tok_eq(source, t_seg1, "os") {
+                    let t_seg2 = tokens[i + 4u64]
+                    if tok_eq(source, t_seg2, "args") || tok_eq(source, t_seg2, "args_bytes") || tok_eq(source, t_seg2, "env") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Env", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "Libc") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Ffi", tok.line, tok.col, snip, in_test_block)
+                    }
+                } else if has_seg2 && tok_eq(source, t_seg1, "io") {
+                    let t_seg2 = tokens[i + 4u64]
+                    if tok_eq(source, t_seg2, "FdLineReader") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Fs", tok.line, tok.col, snip, in_test_block)
+                    } else if tok_eq(source, t_seg2, "StdinLineReader") || tok_eq(source, t_seg2, "StdoutWriter") {
+                        let snip = token_line_snippet(source, lex, tok)
+                        record_cap_use(mut cap_uses, ".Stdio", tok.line, tok.col, snip, in_test_block)
+                    }
+                } else if has_seg2 && tok_eq(source, t_seg1, "r#test") && tok_eq(source, tokens[i + 4u64], "TempDir") {
+                    let snip = token_line_snippet(source, lex, tok)
+                    record_cap_use(mut cap_uses, ".Fs", tok.line, tok.col, snip, in_test_block)
+                }
+            } else {
+                // Non-std dotted call: check kv.KvDb capability + ecosystem DEPS_UNLISTED_PACKAGE
+                if tok_eq(source, tok, "kv") && tok_eq(source, t_seg1, "KvDb") {
+                    let snip = token_line_snippet(source, lex, tok)
+                    record_cap_use(mut cap_uses, ".Db", tok.line, tok.col, snip, in_test_block)
+                }
+                if is_ecosystem_package_tok(source, tok) {
+                    let root_name = tok_str(source, tok)
+                    let seg1 = tok_str(source, t_seg1)
+                    let is_own_ns = (ns_root.len() > 0u64 && root_name == ns_root)
+                        || (pkg_name_root.len() > 0u64 && root_name == pkg_name_root)
+                    let is_bound = is_bound_local(bindings, root_name)
+                    let is_declared = is_dep_declared(all_declared_deps, root_name, seg1)
+                    if !is_own_ns && !is_bound && !is_declared && !str_vec_contains(unlisted_seen, root_name) {
+                        push_unique_str(mut unlisted_seen, root_name)
+                        let snip = token_line_snippet(source, lex, tok)
+                        findings.push(make_finding(
+                            "DEPS_UNLISTED_PACKAGE",
+                            Stage.Caps,
+                            "error",
+                            file_name,
+                            tok.line,
+                            tok.col,
+                            snip,
+                            "Package '${root_name}' is referenced via '${root_name}.${seg1}' but is not listed in 'deps' or 'test_deps' in package.blood.",
+                            "Add 'Dep { name: \"${root_name}\", source: .Blood }' to package.blood (or run 'blood pkg add ${root_name}').",
+                        ))
+                    }
+                }
+            }
+        }
+
+        i = i + 1u64
+    }
+
+    // Summarize used, missing, and unused capabilities
+    let used_caps: Vec<str> = Vec.new()
+    let missing_caps: Vec<str> = Vec.new()
+    let unused_caps: Vec<str> = Vec.new()
+
+    for ui in 0u64..cap_uses.len() {
+        let cu = cap_uses[ui]
+        push_unique_str(mut used_caps, cu.cap)
+        if pm.caps_declared_explicit {
+            let allowed = str_vec_contains(declared_caps_list, cu.cap)
+                || (cu.in_test && str_vec_contains(pm.test_caps, cu.cap))
+            if !allowed && !str_vec_contains(missing_caps, cu.cap) {
+                push_unique_str(mut missing_caps, cu.cap)
+                findings.push(make_finding(
+                    "CAPS_UNDECLARED",
+                    Stage.Caps,
+                    "error",
+                    file_name,
+                    cu.line,
+                    cu.col,
+                    cu.snippet,
+                    "Capability '${cu.cap}' is used in source but not declared in package.blood 'caps: [...]'.",
+                    "Add '${cu.cap}' to 'caps: [...]' in package.blood (or remove the privileged operation).",
+                ))
+            }
+        }
+    }
+
+    if pm.caps_declared_explicit {
+        for di in 0u64..pm.declared_caps.len() {
+            let dc = pm.declared_caps[di]
+            if !str_vec_contains(used_caps, dc.cap) {
+                push_unique_str(mut unused_caps, dc.cap)
+                findings.push(make_finding(
+                    "CAPS_OVERBROAD_UNUSED",
+                    Stage.Caps,
+                    "warning",
+                    "package.blood",
+                    dc.line,
+                    dc.col,
+                    dc.snippet,
+                    "Declared capability '${dc.cap}' in package.blood is never referenced in source.",
+                    "Remove unused '${dc.cap}' from 'caps: [...]' in package.blood to maintain least privilege.",
+                ))
+            }
+        }
+    }
+
+    CapsAuditSummary {
+        manifest_present: true,
+        caps_declared_explicit: pm.caps_declared_explicit,
+        declared_caps: move declared_caps_list,
+        used_caps: move used_caps,
+        missing_caps: move missing_caps,
+        unused_caps: move unused_caps,
+        declared_deps: move all_declared_deps,
+        unlisted_deps: move unlisted_seen,
+    }
+}

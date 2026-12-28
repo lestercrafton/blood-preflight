@@ -1,0 +1,330 @@
+namespace core
+
+pub const SCHEMA_VERSION: str = "blood-preflight/v1"
+pub const DEFAULT_TARGET_VERSION: str = "0.0.25"
+pub const MAX_INPUT_BYTES: u64 = 1048576u64
+pub const MAX_SESSION_LINE_BYTES: u64 = 4194304u64
+pub const MAX_JSON_DEPTH: u64 = 128u64
+pub const MAX_SNIPPET_BYTES: u64 = 120u64
+
+@derive(Eq, Show)
+pub enum PreflightError {
+    InvalidJson { detail: str, offset: u64 },
+    InvalidInput { detail: str },
+    PayloadTooLarge { size: u64, limit: u64 },
+    IncompleteAudit { missing_stage: str },
+    InvalidStage { detail: str },
+}
+
+pub fn PreflightError.message(e: PreflightError) -> str {
+    match e {
+        .InvalidJson { detail, offset } => "invalid JSON at byte ${offset}: ${detail}",
+        .InvalidInput { detail } => "invalid input: ${detail}",
+        .PayloadTooLarge { size, limit } => "payload size ${size} bytes exceeds limit ${limit} bytes",
+        .IncompleteAudit { missing_stage } => "incomplete audit: missing stage ${missing_stage}",
+        .InvalidStage { detail } => "invalid audit stage transition: ${detail}",
+    }
+}
+
+pub fn PreflightError.exit_code(e: PreflightError) -> u8 {
+    match e {
+        .InvalidJson { .. }
+        | .InvalidInput { .. }
+        | .PayloadTooLarge { .. }
+        | .IncompleteAudit { .. }
+        | .InvalidStage { .. } => 2u8,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Habits,
+    Compat,
+    Caps,
+}
+
+pub fn Stage.as_str(s: Stage) -> str {
+    match s {
+        .Habits => "habits",
+        .Compat => "compat",
+        .Caps => "caps",
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    pub rule_id: str,
+    pub stage: str,
+    pub severity: str,
+    pub file: str,
+    pub line: u64,
+    pub col: u64,
+    pub snippet: str,
+    pub message: str,
+    pub hint: str,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct AuditSummary {
+    pub total: u64,
+    pub errors: u64,
+    pub warnings: u64,
+    pub infos: u64,
+    pub habits_count: u64,
+    pub compat_count: u64,
+    pub caps_count: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CapsAuditSummary {
+    pub manifest_present: bool,
+    pub caps_declared_explicit: bool,
+    pub declared_caps: Vec<str>,
+    pub used_caps: Vec<str>,
+    pub missing_caps: Vec<str>,
+    pub unused_caps: Vec<str>,
+    pub declared_deps: Vec<str>,
+    pub unlisted_deps: Vec<str>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PreflightReport {
+    pub schema_version: str,
+    pub ok: bool,
+    pub exit_code: u8,
+    pub verdict: str,
+    pub target_version: str,
+    pub summary: AuditSummary,
+    pub caps_summary: CapsAuditSummary,
+    pub findings: Vec<Finding>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CompatReport {
+    pub schema_version: str,
+    pub ok: bool,
+    pub exit_code: u8,
+    pub compatible: bool,
+    pub target_version: str,
+    pub summary: AuditSummary,
+    pub findings: Vec<Finding>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NormalizedDiagnostic {
+    pub stage: str,
+    pub severity: str,
+    pub code: str,
+    pub file: str,
+    pub line: u64,
+    pub col: u64,
+    pub symbol: str,
+    pub message: str,
+    pub hint: str,
+    pub trap_rule: Option<str>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NormalizeReport {
+    pub schema_version: str,
+    pub ok: bool,
+    pub exit_code: u8,
+    pub source_format: str,
+    pub count: u64,
+    pub errors: u64,
+    pub warnings: u64,
+    pub diagnostics: Vec<NormalizedDiagnostic>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ExplainReport {
+    pub schema_version: str,
+    pub ok: bool,
+    pub exit_code: u8,
+    pub source_format: str,
+    pub count: u64,
+    pub errors: u64,
+    pub warnings: u64,
+    pub diagnostics: Vec<NormalizedDiagnostic>,
+    pub source_findings: Vec<Finding>,
+}
+
+@derive(Eq, Show)
+pub struct AuditInput {
+    pub source: str,
+    pub manifest: Option<str>,
+    pub target_version: str,
+    pub file: str,
+}
+
+@derive(Eq, Show)
+pub struct ExplainInput {
+    pub text: str,
+    pub source: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct CompatInput {
+    pub source: str,
+    pub manifest: Option<str>,
+    pub target_version: str,
+    pub file: str,
+}
+
+@derive(Eq, Show)
+pub struct NormalizeInput {
+    pub raw: str,
+}
+
+@derive(Eq, Show)
+pub struct SessionRequest {
+    pub op: str,
+    pub source: Option<str>,
+    pub manifest: Option<str>,
+    pub target_version: Option<str>,
+    pub file: Option<str>,
+    pub text: Option<str>,
+    pub raw: Option<str>,
+}
+
+pub fn empty_audit_summary() -> AuditSummary {
+    AuditSummary {
+        total: 0u64,
+        errors: 0u64,
+        warnings: 0u64,
+        infos: 0u64,
+        habits_count: 0u64,
+        compat_count: 0u64,
+        caps_count: 0u64,
+    }
+}
+
+pub fn empty_caps_summary() -> CapsAuditSummary {
+    let empty1: Vec<str> = Vec.new()
+    let empty2: Vec<str> = Vec.new()
+    let empty3: Vec<str> = Vec.new()
+    let empty4: Vec<str> = Vec.new()
+    let empty5: Vec<str> = Vec.new()
+    let empty6: Vec<str> = Vec.new()
+    CapsAuditSummary {
+        manifest_present: false,
+        caps_declared_explicit: false,
+        declared_caps: move empty1,
+        used_caps: move empty2,
+        missing_caps: move empty3,
+        unused_caps: move empty4,
+        declared_deps: move empty5,
+        unlisted_deps: move empty6,
+    }
+}
+
+pub fn summarize_findings(findings: Vec<Finding>) -> AuditSummary {
+    let total: u64 = 0u64
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    let infos: u64 = 0u64
+    let habits_count: u64 = 0u64
+    let compat_count: u64 = 0u64
+    let caps_count: u64 = 0u64
+
+    let n = findings.len()
+    for i in 0u64..n {
+        let f = findings[i]
+        total = total.saturating_add(1u64)
+        if f.severity == "error" {
+            errors = errors.saturating_add(1u64)
+        } else if f.severity == "warning" {
+            warnings = warnings.saturating_add(1u64)
+        } else {
+            infos = infos.saturating_add(1u64)
+        }
+        if f.stage == "habits" {
+            habits_count = habits_count.saturating_add(1u64)
+        } else if f.stage == "compat" {
+            compat_count = compat_count.saturating_add(1u64)
+        } else if f.stage == "caps" {
+            caps_count = caps_count.saturating_add(1u64)
+        }
+    }
+
+    AuditSummary {
+        total: total,
+        errors: errors,
+        warnings: warnings,
+        infos: infos,
+        habits_count: habits_count,
+        compat_count: compat_count,
+        caps_count: caps_count,
+    }
+}
+
+pub fn truncate_snippet(s: str) -> str {
+    let n = s.len()
+    if n == 0u64 {
+        return ""
+    }
+    let start: u64 = 0u64
+    while start < n {
+        let b = s.byte(start)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            start = start + 1u64
+        } else {
+            break
+        }
+    }
+    let end: u64 = n
+    while end > start {
+        let b = s.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            end = end - 1u64
+        } else {
+            break
+        }
+    }
+    if end <= start {
+        return ""
+    }
+    let span = end - start
+    let capped_end = if span > MAX_SNIPPET_BYTES {
+        let raw_limit = start.saturating_add(MAX_SNIPPET_BYTES)
+        let boundary = std.text.floor_char_boundary(s, raw_limit)
+        if boundary <= start {
+            start
+        } else {
+            boundary
+        }
+    } else {
+        end
+    }
+    if capped_end <= start {
+        return ""
+    }
+    let count = capped_end - start
+    let buf = std.bytes.Bytes.with_capacity(count)
+    buf.push_str_range(s, start, count)
+    buf.into_str_lossy()
+}
+
+pub fn make_finding(
+    rule_id: str,
+    stage: Stage,
+    severity: str,
+    file: str,
+    line: u64,
+    col: u64,
+    snippet: str,
+    message: str,
+    hint: str,
+) -> Finding {
+    Finding {
+        rule_id: rule_id.clone(),
+        stage: stage.as_str(),
+        severity: severity.clone(),
+        file: file.clone(),
+        line: line,
+        col: col,
+        snippet: truncate_snippet(snippet),
+        message: message.clone(),
+        hint: hint.clone(),
+    }
+}

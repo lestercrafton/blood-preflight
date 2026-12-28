@@ -1,0 +1,22 @@
+# Blood build/store artifacts and compiled binaries
+.blood/
+cli/blood-preflight
+core/blood-preflight
+*.wasm
+*.profdata
+*.o
+*.a
+*.dylib
+*.so
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*~

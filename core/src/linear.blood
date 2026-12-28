@@ -1,0 +1,285 @@
+namespace core
+
+pub linear struct AuditPermit {
+    priv audit_id: u64,
+    priv source_len: u64,
+    priv has_manifest: bool,
+    priv target_version: str,
+    priv habits_done: bool,
+    priv compat_done: bool,
+    priv caps_done: bool,
+}
+
+pub linear struct CheckToken {
+    priv audit_id: u64,
+    priv source_len: u64,
+    priv has_manifest: bool,
+    priv target_version: str,
+    priv habits_done: bool,
+    priv compat_done: bool,
+    priv caps_done: bool,
+    priv stage: Stage,
+}
+
+pub fn AuditPermit.id(p: AuditPermit) -> u64 {
+    p.audit_id
+}
+
+pub fn AuditPermit.source_len(p: AuditPermit) -> u64 {
+    p.source_len
+}
+
+pub fn AuditPermit.has_manifest(p: AuditPermit) -> bool {
+    p.has_manifest
+}
+
+pub fn AuditPermit.target_version(p: AuditPermit) -> str {
+    p.target_version.clone()
+}
+
+pub fn AuditPermit.has_habits(p: AuditPermit) -> bool {
+    p.habits_done
+}
+
+pub fn AuditPermit.has_compat(p: AuditPermit) -> bool {
+    p.compat_done
+}
+
+pub fn AuditPermit.has_caps(p: AuditPermit) -> bool {
+    p.caps_done
+}
+
+pub fn CheckToken.id(t: CheckToken) -> u64 {
+    t.audit_id
+}
+
+pub fn CheckToken.stage(t: CheckToken) -> Stage {
+    t.stage
+}
+
+pub fn begin_audit(
+    audit_id: u64,
+    source: str,
+    manifest: Option<str>,
+    target_version: str,
+) -> AuditPermit {
+    let has_m = match manifest {
+        .Some(_) => true,
+        .None => false,
+    }
+    let tv = if target_version.len() == 0u64 {
+        DEFAULT_TARGET_VERSION
+    } else {
+        target_version.clone()
+    }
+    AuditPermit {
+        audit_id: audit_id,
+        source_len: source.len(),
+        has_manifest: has_m,
+        target_version: move tv,
+        habits_done: false,
+        compat_done: false,
+        caps_done: false,
+    }
+}
+
+pub fn checkout_habits(move permit: AuditPermit) -> CheckToken {
+    let AuditPermit {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+    } = move permit
+    CheckToken {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: habits_done,
+        compat_done: compat_done,
+        caps_done: caps_done,
+        stage: Stage.Habits,
+    }
+}
+
+pub fn complete_habits(move token: CheckToken) -> AuditPermit fails { PreflightError } {
+    let CheckToken {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+        stage,
+    } = move token
+    if stage != Stage.Habits {
+        let got = stage.as_str()
+        fail .InvalidStage { detail: "expected habits token, got ${got}" }
+    }
+    if habits_done {
+        fail .InvalidStage { detail: "habits stage already completed" }
+    }
+    AuditPermit {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: true,
+        compat_done: compat_done,
+        caps_done: caps_done,
+    }
+}
+
+pub fn checkout_compat(move permit: AuditPermit) -> CheckToken {
+    let AuditPermit {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+    } = move permit
+    CheckToken {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: habits_done,
+        compat_done: compat_done,
+        caps_done: caps_done,
+        stage: Stage.Compat,
+    }
+}
+
+pub fn complete_compat(move token: CheckToken) -> AuditPermit fails { PreflightError } {
+    let CheckToken {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+        stage,
+    } = move token
+    if stage != Stage.Compat {
+        let got = stage.as_str()
+        fail .InvalidStage { detail: "expected compat token, got ${got}" }
+    }
+    if !habits_done {
+        fail .InvalidStage { detail: "compat stage cannot complete before habits stage" }
+    }
+    if compat_done {
+        fail .InvalidStage { detail: "compat stage already completed" }
+    }
+    AuditPermit {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: habits_done,
+        compat_done: true,
+        caps_done: caps_done,
+    }
+}
+
+pub fn checkout_caps(move permit: AuditPermit) -> CheckToken {
+    let AuditPermit {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+    } = move permit
+    CheckToken {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: habits_done,
+        compat_done: compat_done,
+        caps_done: caps_done,
+        stage: Stage.Caps,
+    }
+}
+
+pub fn complete_caps(move token: CheckToken) -> AuditPermit fails { PreflightError } {
+    let CheckToken {
+        audit_id,
+        source_len,
+        has_manifest,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+        stage,
+    } = move token
+    if stage != Stage.Caps {
+        let got = stage.as_str()
+        fail .InvalidStage { detail: "expected caps token, got ${got}" }
+    }
+    if !habits_done {
+        fail .InvalidStage { detail: "caps stage cannot complete before habits stage" }
+    }
+    if !compat_done {
+        fail .InvalidStage { detail: "caps stage cannot complete before compat stage" }
+    }
+    if caps_done {
+        fail .InvalidStage { detail: "caps stage already completed" }
+    }
+    AuditPermit {
+        audit_id: audit_id,
+        source_len: source_len,
+        has_manifest: has_manifest,
+        target_version: move target_version,
+        habits_done: habits_done,
+        compat_done: compat_done,
+        caps_done: true,
+    }
+}
+
+pub fn emit_preflight_report(
+    move permit: AuditPermit,
+    move findings: Vec<Finding>,
+    move caps_summary: CapsAuditSummary,
+) -> PreflightReport fails { PreflightError } {
+    let AuditPermit {
+        audit_id: _,
+        source_len: _,
+        has_manifest: _,
+        target_version,
+        habits_done,
+        compat_done,
+        caps_done,
+    } = move permit
+    if !habits_done {
+        fail .IncompleteAudit { missing_stage: "habits" }
+    }
+    if !compat_done {
+        fail .IncompleteAudit { missing_stage: "compat" }
+    }
+    if !caps_done {
+        fail .IncompleteAudit { missing_stage: "caps" }
+    }
+    let summary = summarize_findings(findings)
+    let is_ok = findings.is_empty()
+    let verdict = if is_ok { "clean" } else { "issues" }
+    let exit_code: u8 = if is_ok { 0u8 } else { 1u8 }
+    PreflightReport {
+        schema_version: SCHEMA_VERSION,
+        ok: is_ok,
+        exit_code: exit_code,
+        verdict: verdict,
+        target_version: move target_version,
+        summary: summary,
+        caps_summary: move caps_summary,
+        findings: move findings,
+    }
+}

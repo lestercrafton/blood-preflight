@@ -1,0 +1,1127 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum JsonInputKind {
+    NotJson,
+    RawBloodJson,
+    WrapperJson,
+}
+
+pub fn map_json_bad(b: std.json.Bad, src: [u8]) -> PreflightError {
+    PreflightError.InvalidJson {
+        detail: b.format_in(src),
+        offset: b.offset(),
+    }
+}
+
+priv fn check_single_json_doc(raw: [u8]) fails { PreflightError } {
+    if raw.len() == 0u64 {
+        fail .InvalidJson { detail: "empty JSON input", offset: 0u64 }
+    }
+    let probe = std.json.Cursor.new(raw)
+    let has_doc = match try {
+        probe.next_doc()?
+    } catch {
+        b => {
+            fail map_json_bad(b, raw)
+        }
+    } {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_doc {
+        fail .InvalidJson { detail: "empty JSON document", offset: 0u64 }
+    }
+    if !probe.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: probe.offset(),
+        }
+    }
+}
+
+pub fn validate_cursor_recursive(mut cur: std.json.Cursor, src: [u8], depth: u64) fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    match k {
+        .Null | .Bool | .Number | .Str => {
+            try {
+                cur.skip_value()?
+            } catch {
+                b => {
+                    fail map_json_bad(b, src)
+                }
+            }
+        },
+        .Array => {
+            loop {
+                let elem_opt = try {
+                    cur.next_elem()?
+                } catch {
+                    b => {
+                        fail map_json_bad(b, src)
+                    }
+                }
+                match elem_opt {
+                    .Some(elem) => {
+                        let e_cur = elem
+                        validate_cursor_recursive(mut e_cur, src, depth + 1u64)?
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .Object => {
+            let first_key: Option<str> = .None
+            let keys: Vec<str> = Vec.new()
+            loop {
+                let field_opt = try {
+                    cur.next_field()?
+                } catch {
+                    b => {
+                        fail map_json_bad(b, src)
+                    }
+                }
+                match field_opt {
+                    .Some(f) => {
+                        let key_s = try {
+                            f.key_str()?
+                        } catch {
+                            b => {
+                                fail map_json_bad(b, src)
+                            }
+                        }
+                        match first_key {
+                            .None => {
+                                first_key = .Some(move key_s)
+                            },
+                            .Some(fk) => {
+                                if fk == key_s {
+                                    fail .InvalidJson {
+                                        detail: "duplicate JSON key: ${key_s}",
+                                        offset: 0u64,
+                                    }
+                                }
+                                if keys.is_empty() {
+                                    keys.push(fk.clone())
+                                    keys.push(move key_s)
+                                } else {
+                                    if keys.len() < 16u64 {
+                                        for ki in 0u64..keys.len() {
+                                            if keys[ki] == key_s {
+                                                fail .InvalidJson {
+                                                    detail: "duplicate JSON key: ${key_s}",
+                                                    offset: 0u64,
+                                                }
+                                            }
+                                        }
+                                    }
+                                    keys.push(move key_s)
+                                }
+                            },
+                        }
+                        let v_cur = f.value
+                        validate_cursor_recursive(mut v_cur, src, depth + 1u64)?
+                    },
+                    .None => break,
+                }
+            }
+            if keys.len() >= 16u64 {
+                keys.sort()
+                let n = keys.len()
+                for i in 1u64..n {
+                    if keys[i] == keys[i - 1u64] {
+                        fail .InvalidJson {
+                            detail: "duplicate JSON key: ${keys[i]}",
+                            offset: 0u64,
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+pub fn validate_json_bytes(raw: [u8], max_bytes: u64) fails { PreflightError } {
+    if raw.len() > max_bytes {
+        fail .PayloadTooLarge { size: raw.len(), limit: max_bytes }
+    }
+    check_single_json_doc(raw)?
+    let root = std.json.Cursor.new(raw)
+    validate_cursor_recursive(mut root, raw, 0u64)?
+}
+
+pub fn validate_json_str(raw: str, max_bytes: u64) fails { PreflightError } {
+    if raw.len() > max_bytes {
+        fail .PayloadTooLarge { size: raw.len(), limit: max_bytes }
+    }
+    let bytes = std.bytes.of_str(raw)
+    validate_json_bytes(bytes.view_of(), max_bytes)?
+}
+
+pub fn probe_json_input_kind(raw: str) -> JsonInputKind fails { PreflightError } {
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i = i + 1u64
+        } else {
+            break
+        }
+    }
+    if i >= n {
+        fail .InvalidInput { detail: "empty input" }
+    }
+    if raw.byte(i) != 123u8 {
+        return JsonInputKind.NotJson
+    }
+    if n > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: n, limit: MAX_INPUT_BYTES }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let root = std.json.Cursor.new(slice)
+    let rk = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, slice)
+        }
+    }
+    if rk != .Object {
+        fail .InvalidJson { detail: "expected JSON object", offset: 0u64 }
+    }
+
+    let has_error_key = false
+    let has_ok_key = false
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("diagnostics")
+                    || f.key_eq("findings")
+                    || f.key_eq("choices")
+                    || f.key_eq("refusals")
+                {
+                    return JsonInputKind.RawBloodJson
+                } else if f.key_eq("error") {
+                    has_error_key = true
+                } else if f.key_eq("ok") {
+                    has_ok_key = true
+                }
+                if has_error_key && has_ok_key {
+                    return JsonInputKind.RawBloodJson
+                }
+                let fv = f.value
+                try {
+                    fv.skip_value()?
+                } catch {
+                    b => {
+                        fail map_json_bad(b, slice)
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    JsonInputKind.WrapperJson
+}
+
+pub fn classify_json_input(raw: str) -> JsonInputKind fails { PreflightError } {
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i = i + 1u64
+        } else {
+            break
+        }
+    }
+    if i >= n {
+        fail .InvalidInput { detail: "empty input" }
+    }
+    if raw.byte(i) != 123u8 {
+        return JsonInputKind.NotJson
+    }
+    if n > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: n, limit: MAX_INPUT_BYTES }
+    }
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let root = std.json.Cursor.new(slice)
+    let rk = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, slice)
+        }
+    }
+    if rk != .Object {
+        fail .InvalidJson { detail: "expected JSON object", offset: 0u64 }
+    }
+
+    let has_diag_key = false
+    let has_error_key = false
+    let has_ok_key = false
+    let first_key: Option<str> = .None
+    let extra_keys: Vec<str> = Vec.new()
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                let key_s = try {
+                    f.key_str()?
+                } catch {
+                    b => {
+                        fail map_json_bad(b, slice)
+                    }
+                }
+                if key_s == "diagnostics"
+                    || key_s == "findings"
+                    || key_s == "choices"
+                    || key_s == "refusals"
+                {
+                    has_diag_key = true
+                } else if key_s == "error" {
+                    has_error_key = true
+                } else if key_s == "ok" {
+                    has_ok_key = true
+                }
+                track_unknown_key(move key_s, mut first_key, mut extra_keys)?
+                let fv = f.value
+                validate_cursor_recursive(mut fv, slice, 1u64)?
+            },
+            .None => break,
+        }
+    }
+    if !root.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: root.offset(),
+        }
+    }
+    if has_diag_key || (has_error_key && has_ok_key) {
+        JsonInputKind.RawBloodJson
+    } else {
+        JsonInputKind.WrapperJson
+    }
+}
+
+priv fn read_required_str_field(cur: std.json.Cursor, src: [u8], field_name: str, max_len: u64) -> str fails { PreflightError } {
+    let vk = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if vk != .Str {
+        fail .InvalidInput { detail: "field '${field_name}' must be a string" }
+    }
+    let val = try {
+        cur.as_str()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if val.len() > max_len {
+        fail .PayloadTooLarge { size: val.len(), limit: max_len }
+    }
+    val
+}
+
+priv fn read_optional_str_field(cur: std.json.Cursor, src: [u8], field_name: str, max_len: u64) -> Option<str> fails { PreflightError } {
+    let vk = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if vk == .Null {
+        try {
+            cur.as_null()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        return .None
+    }
+    if vk != .Str {
+        fail .InvalidInput { detail: "field '${field_name}' must be a string or null" }
+    }
+    let val = try {
+        cur.as_str()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if val.len() > max_len {
+        fail .PayloadTooLarge { size: val.len(), limit: max_len }
+    }
+    .Some(move val)
+}
+
+pub fn track_unknown_key(
+    move key_s: str,
+    mut unknown_first: Option<str>,
+    mut unknown_extra: Vec<str>,
+) fails { PreflightError } {
+    if unknown_first.is_none() {
+        unknown_first = .Some(move key_s)
+        return
+    }
+    match unknown_first {
+        .Some(uf) => {
+            if uf == key_s {
+                fail .InvalidJson { detail: "duplicate JSON key: ${key_s}", offset: 0u64 }
+            }
+            if unknown_extra.is_empty() {
+                unknown_extra.push(uf.clone())
+                unknown_extra.push(move key_s)
+            } else {
+                for ki in 0u64..unknown_extra.len() {
+                    if unknown_extra[ki] == key_s {
+                        fail .InvalidJson { detail: "duplicate JSON key: ${key_s}", offset: 0u64 }
+                    }
+                }
+                unknown_extra.push(move key_s)
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn open_root_object(slice: [u8]) -> std.json.Cursor fails { PreflightError } {
+    let root = std.json.Cursor.new(slice)
+    let rk = try {
+        root.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, slice)
+        }
+    }
+    if rk != .Object {
+        fail .InvalidInput { detail: "expected JSON object" }
+    }
+    root
+}
+
+priv fn check_trailing_tokens(root: std.json.Cursor) fails { PreflightError } {
+    if !root.at_end() {
+        fail .InvalidJson {
+            detail: "trailing tokens after JSON document",
+            offset: root.offset(),
+        }
+    }
+}
+
+priv fn check_raw_bounds(raw: str, max_bytes: u64) fails { PreflightError } {
+    if raw.len() > max_bytes {
+        fail .PayloadTooLarge { size: raw.len(), limit: max_bytes }
+    }
+    if raw.len() == 0u64 {
+        fail .InvalidJson { detail: "empty JSON input", offset: 0u64 }
+    }
+}
+
+priv fn parse_source_manifest_dto(raw: str) -> (str, Option<str>, str, str) fails { PreflightError } {
+    check_raw_bounds(raw, MAX_INPUT_BYTES)?
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let root = open_root_object(slice)?
+    let seen: u64 = 0u64
+    let source_val: Option<str> = .None
+    let manifest_val: Option<str> = .None
+    let target_val: Option<str> = .None
+    let file_val: Option<str> = .None
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("source") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: source", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let s = read_required_str_field(f.value, slice, "source", MAX_INPUT_BYTES)?
+                    source_val = .Some(move s)
+                } else if f.key_eq("manifest") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: manifest", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    manifest_val = read_optional_str_field(f.value, slice, "manifest", MAX_INPUT_BYTES)?
+                } else if f.key_eq("target_version") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: target_version", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    target_val = read_optional_str_field(f.value, slice, "target_version", MAX_INPUT_BYTES)?
+                } else if f.key_eq("file") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    file_val = read_optional_str_field(f.value, slice, "file", MAX_INPUT_BYTES)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let v_cur = f.value
+                    validate_cursor_recursive(mut v_cur, slice, 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    check_trailing_tokens(root)?
+
+    match unknown_first {
+        .Some(u) => {
+            fail .InvalidInput { detail: "unknown field: ${u}" }
+        },
+        .None => {},
+    }
+
+    let source = match source_val {
+        .Some(s) => s,
+        .None => {
+            fail .InvalidInput { detail: "missing required field: source" }
+        },
+    }
+    let target_version = match target_val {
+        .Some(tv) => if tv.len() == 0u64 { DEFAULT_TARGET_VERSION } else { tv },
+        .None => DEFAULT_TARGET_VERSION,
+    }
+    let file = match file_val {
+        .Some(fv) => if fv.len() == 0u64 { "input.blood" } else { fv },
+        .None => "input.blood",
+    }
+    (move source, move manifest_val, move target_version, move file)
+}
+
+pub fn parse_audit_input(raw: str) -> AuditInput fails { PreflightError } {
+    let (source, manifest, target_version, file) = parse_source_manifest_dto(raw)?
+    AuditInput {
+        source: move source,
+        manifest: move manifest,
+        target_version: move target_version,
+        file: move file,
+    }
+}
+
+pub fn parse_compat_input(raw: str) -> CompatInput fails { PreflightError } {
+    let (source, manifest, target_version, file) = parse_source_manifest_dto(raw)?
+    CompatInput {
+        source: move source,
+        manifest: move manifest,
+        target_version: move target_version,
+        file: move file,
+    }
+}
+
+pub fn parse_explain_input(raw: str) -> ExplainInput fails { PreflightError } {
+    check_raw_bounds(raw, MAX_INPUT_BYTES)?
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let root = open_root_object(slice)?
+    let seen: u64 = 0u64
+    let text_val: Option<str> = .None
+    let source_val: Option<str> = .None
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("text") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: text", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let t = read_required_str_field(f.value, slice, "text", MAX_INPUT_BYTES)?
+                    text_val = .Some(move t)
+                } else if f.key_eq("source") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: source", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    source_val = read_optional_str_field(f.value, slice, "source", MAX_INPUT_BYTES)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let v_cur = f.value
+                    validate_cursor_recursive(mut v_cur, slice, 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    check_trailing_tokens(root)?
+
+    match unknown_first {
+        .Some(u) => {
+            fail .InvalidInput { detail: "unknown field: ${u}" }
+        },
+        .None => {},
+    }
+
+    let text = match text_val {
+        .Some(t) => t,
+        .None => {
+            fail .InvalidInput { detail: "missing required field: text" }
+        },
+    }
+    ExplainInput {
+        text: move text,
+        source: move source_val,
+    }
+}
+
+pub fn parse_normalize_input(raw: str) -> NormalizeInput fails { PreflightError } {
+    check_raw_bounds(raw, MAX_INPUT_BYTES)?
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let root = open_root_object(slice)?
+    let seen: u64 = 0u64
+    let raw_val: Option<str> = .None
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("raw") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: raw", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let r = read_required_str_field(f.value, slice, "raw", MAX_INPUT_BYTES)?
+                    raw_val = .Some(move r)
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let v_cur = f.value
+                    validate_cursor_recursive(mut v_cur, slice, 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    check_trailing_tokens(root)?
+
+    match unknown_first {
+        .Some(u) => {
+            fail .InvalidInput { detail: "unknown field: ${u}" }
+        },
+        .None => {},
+    }
+
+    let r = match raw_val {
+        .Some(v) => v,
+        .None => {
+            fail .InvalidInput { detail: "missing required field: raw" }
+        },
+    }
+    NormalizeInput { raw: move r }
+}
+
+pub fn parse_session_request_bytes(slice: [u8]) -> SessionRequest fails { PreflightError } {
+    if slice.len() > MAX_SESSION_LINE_BYTES {
+        fail .PayloadTooLarge { size: slice.len(), limit: MAX_SESSION_LINE_BYTES }
+    }
+    if slice.len() == 0u64 {
+        fail .InvalidJson { detail: "empty JSON input", offset: 0u64 }
+    }
+    let root = open_root_object(slice)?
+    let seen: u64 = 0u64
+    let op_val: Option<str> = .None
+    let source_val: Option<str> = .None
+    let manifest_val: Option<str> = .None
+    let target_val: Option<str> = .None
+    let file_val: Option<str> = .None
+    let text_val: Option<str> = .None
+    let raw_val: Option<str> = .None
+    let unknown_first: Option<str> = .None
+    let unknown_extra: Vec<str> = Vec.new()
+
+    loop {
+        let field_opt = try {
+            root.next_field()?
+        } catch {
+            b => {
+                fail map_json_bad(b, slice)
+            }
+        }
+        match field_opt {
+            .Some(f) => {
+                if f.key_eq("op") {
+                    if (seen & 1u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: op", offset: 0u64 }
+                    }
+                    seen = seen | 1u64
+                    let op = read_required_str_field(f.value, slice, "op", 64u64)?
+                    if op.len() == 0u64 {
+                        fail .InvalidInput { detail: "field 'op' must not be empty" }
+                    }
+                    op_val = .Some(move op)
+                } else if f.key_eq("source") {
+                    if (seen & 2u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: source", offset: 0u64 }
+                    }
+                    seen = seen | 2u64
+                    source_val = read_optional_str_field(f.value, slice, "source", MAX_INPUT_BYTES)?
+                } else if f.key_eq("manifest") {
+                    if (seen & 4u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: manifest", offset: 0u64 }
+                    }
+                    seen = seen | 4u64
+                    manifest_val = read_optional_str_field(f.value, slice, "manifest", MAX_INPUT_BYTES)?
+                } else if f.key_eq("target_version") {
+                    if (seen & 8u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: target_version", offset: 0u64 }
+                    }
+                    seen = seen | 8u64
+                    target_val = read_optional_str_field(f.value, slice, "target_version", MAX_INPUT_BYTES)?
+                } else if f.key_eq("file") {
+                    if (seen & 16u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: file", offset: 0u64 }
+                    }
+                    seen = seen | 16u64
+                    file_val = read_optional_str_field(f.value, slice, "file", MAX_INPUT_BYTES)?
+                } else if f.key_eq("text") {
+                    if (seen & 32u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: text", offset: 0u64 }
+                    }
+                    seen = seen | 32u64
+                    text_val = read_optional_str_field(f.value, slice, "text", MAX_INPUT_BYTES)?
+                } else if f.key_eq("raw") {
+                    if (seen & 64u64) != 0u64 {
+                        fail .InvalidJson { detail: "duplicate JSON key: raw", offset: 0u64 }
+                    }
+                    seen = seen | 64u64
+                    raw_val = read_optional_str_field(f.value, slice, "raw", MAX_INPUT_BYTES)?
+                } else {
+                    let key_s = try {
+                        f.key_str()?
+                    } catch {
+                        b => {
+                            fail map_json_bad(b, slice)
+                        }
+                    }
+                    track_unknown_key(move key_s, mut unknown_first, mut unknown_extra)?
+                    let v_cur = f.value
+                    validate_cursor_recursive(mut v_cur, slice, 1u64)?
+                }
+            },
+            .None => break,
+        }
+    }
+    check_trailing_tokens(root)?
+
+    match unknown_first {
+        .Some(u) => {
+            fail .InvalidInput { detail: "unknown field: ${u}" }
+        },
+        .None => {},
+    }
+
+    let op = match op_val {
+        .Some(v) => v,
+        .None => {
+            fail .InvalidInput { detail: "missing required field: op" }
+        },
+    }
+    SessionRequest {
+        op: move op,
+        source: move source_val,
+        manifest: move manifest_val,
+        target_version: move target_val,
+        file: move file_val,
+        text: move text_val,
+        raw: move raw_val,
+    }
+}
+
+pub fn parse_session_request(raw_line: str) -> SessionRequest fails { PreflightError } {
+    check_raw_bounds(raw_line, MAX_SESSION_LINE_BYTES)?
+    let bytes = std.bytes.of_str(raw_line)
+    parse_session_request_bytes(bytes.view_of())?
+}
+
+pub fn json_str_or_empty_at(cur: std.json.Cursor, src: [u8], depth: u64) -> str fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k == .Null {
+        try {
+            cur.as_null()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        return ""
+    }
+    if k == .Str {
+        let s = try {
+            cur.as_str()?
+        } catch {
+            b => {
+                fail map_json_bad(b, src)
+            }
+        }
+        return s
+    }
+    let c = cur
+    validate_cursor_recursive(mut c, src, depth)?
+    ""
+}
+
+pub fn json_str_or_empty(cur: std.json.Cursor, src: [u8]) -> str fails { PreflightError } {
+    json_str_or_empty_at(cur, src, 1u64)?
+}
+
+pub fn json_u64_or_zero_at(cur: std.json.Cursor, src: [u8], depth: u64) -> u64 fails { PreflightError } {
+    if depth > MAX_JSON_DEPTH {
+        fail .InvalidJson {
+            detail: "JSON nesting depth exceeds ${MAX_JSON_DEPTH}",
+            offset: cur.offset(),
+        }
+    }
+    let k = try {
+        cur.kind()?
+    } catch {
+        b => {
+            fail map_json_bad(b, src)
+        }
+    }
+    if k == .Number {
+        let ok_val = try {
+            cur.as_u64()?
+        } catch {
+            std.json.Bad { .. } => 0u64
+        }
+        return ok_val
+    }
+    let c = cur
+    validate_cursor_recursive(mut c, src, depth)?
+    0u64
+}
+
+pub fn json_u64_or_zero(cur: std.json.Cursor, src: [u8]) -> u64 fails { PreflightError } {
+    json_u64_or_zero_at(cur, src, 1u64)?
+}
+
+pub fn write_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str(mut out, s)
+}
+
+priv fn push_json_bool(mut out: std.bytes.Bytes, v: bool) {
+    if v {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn push_json_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {
+    out.push_byte(91u8)
+    let n = items.len()
+    for i in 0u64..n {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        std.json.push_str(mut out, items[i])
+    }
+    out.push_byte(93u8)
+}
+
+pub fn encode_finding_into(f: Finding, mut out: std.bytes.Bytes) {
+    out.push_str("{\"rule_id\":")
+    std.json.push_str(mut out, f.rule_id)
+    out.push_str(",\"stage\":")
+    std.json.push_str(mut out, f.stage)
+    out.push_str(",\"severity\":")
+    std.json.push_str(mut out, f.severity)
+    out.push_str(",\"file\":")
+    std.json.push_str(mut out, f.file)
+    out.push_str(",\"line\":")
+    out.push_u64(f.line)
+    out.push_str(",\"col\":")
+    out.push_u64(f.col)
+    out.push_str(",\"snippet\":")
+    std.json.push_str(mut out, f.snippet)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, f.message)
+    out.push_str(",\"hint\":")
+    std.json.push_str(mut out, f.hint)
+    out.push_byte(125u8)
+}
+
+priv fn push_findings_array(mut out: std.bytes.Bytes, findings: Vec<Finding>) {
+    out.push_byte(91u8)
+    let n = findings.len()
+    for i in 0u64..n {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        encode_finding_into(findings[i], mut out)
+    }
+    out.push_byte(93u8)
+}
+
+pub fn encode_audit_summary_into(s: AuditSummary, mut out: std.bytes.Bytes) {
+    out.push_str("{\"total\":")
+    out.push_u64(s.total)
+    out.push_str(",\"errors\":")
+    out.push_u64(s.errors)
+    out.push_str(",\"warnings\":")
+    out.push_u64(s.warnings)
+    out.push_str(",\"infos\":")
+    out.push_u64(s.infos)
+    out.push_str(",\"habits_count\":")
+    out.push_u64(s.habits_count)
+    out.push_str(",\"compat_count\":")
+    out.push_u64(s.compat_count)
+    out.push_str(",\"caps_count\":")
+    out.push_u64(s.caps_count)
+    out.push_byte(125u8)
+}
+
+pub fn encode_caps_summary_into(c: CapsAuditSummary, mut out: std.bytes.Bytes) {
+    out.push_str("{\"manifest_present\":")
+    push_json_bool(mut out, c.manifest_present)
+    out.push_str(",\"caps_declared_explicit\":")
+    push_json_bool(mut out, c.caps_declared_explicit)
+    out.push_str(",\"declared_caps\":")
+    push_json_str_array(mut out, c.declared_caps)
+    out.push_str(",\"used_caps\":")
+    push_json_str_array(mut out, c.used_caps)
+    out.push_str(",\"missing_caps\":")
+    push_json_str_array(mut out, c.missing_caps)
+    out.push_str(",\"unused_caps\":")
+    push_json_str_array(mut out, c.unused_caps)
+    out.push_str(",\"declared_deps\":")
+    push_json_str_array(mut out, c.declared_deps)
+    out.push_str(",\"unlisted_deps\":")
+    push_json_str_array(mut out, c.unlisted_deps)
+    out.push_byte(125u8)
+}
+
+pub fn encode_normalized_diag_into(d: NormalizedDiagnostic, mut out: std.bytes.Bytes) {
+    out.push_str("{\"stage\":")
+    std.json.push_str(mut out, d.stage)
+    out.push_str(",\"severity\":")
+    std.json.push_str(mut out, d.severity)
+    out.push_str(",\"code\":")
+    std.json.push_str(mut out, d.code)
+    out.push_str(",\"file\":")
+    std.json.push_str(mut out, d.file)
+    out.push_str(",\"line\":")
+    out.push_u64(d.line)
+    out.push_str(",\"col\":")
+    out.push_u64(d.col)
+    out.push_str(",\"symbol\":")
+    std.json.push_str(mut out, d.symbol)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, d.message)
+    out.push_str(",\"hint\":")
+    std.json.push_str(mut out, d.hint)
+    out.push_str(",\"trap_rule\":")
+    match d.trap_rule {
+        .Some(tr) => std.json.push_str(mut out, tr),
+        .None => out.push_str("null"),
+    }
+    out.push_byte(125u8)
+}
+
+priv fn push_diags_array(mut out: std.bytes.Bytes, diags: Vec<NormalizedDiagnostic>) {
+    out.push_byte(91u8)
+    let n = diags.len()
+    for i in 0u64..n {
+        if i > 0u64 {
+            out.push_byte(44u8)
+        }
+        encode_normalized_diag_into(diags[i], mut out)
+    }
+    out.push_byte(93u8)
+}
+
+pub fn encode_preflight_report_into(r: PreflightReport, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"schema_version\":")
+    std.json.push_str(mut out, r.schema_version)
+    out.push_str(",\"ok\":")
+    push_json_bool(mut out, r.ok)
+    out.push_str(",\"exit_code\":")
+    out.push_u64(r.exit_code.to_u64())
+    out.push_str(",\"verdict\":")
+    std.json.push_str(mut out, r.verdict)
+    out.push_str(",\"target_version\":")
+    std.json.push_str(mut out, r.target_version)
+    out.push_str(",\"summary\":")
+    encode_audit_summary_into(r.summary, mut out)
+    out.push_str(",\"caps_summary\":")
+    encode_caps_summary_into(r.caps_summary, mut out)
+    out.push_str(",\"findings\":")
+    push_findings_array(mut out, r.findings)
+    out.push_byte(125u8)
+}
+
+pub fn encode_compat_report_into(r: CompatReport, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"schema_version\":")
+    std.json.push_str(mut out, r.schema_version)
+    out.push_str(",\"ok\":")
+    push_json_bool(mut out, r.ok)
+    out.push_str(",\"exit_code\":")
+    out.push_u64(r.exit_code.to_u64())
+    out.push_str(",\"compatible\":")
+    push_json_bool(mut out, r.compatible)
+    out.push_str(",\"target_version\":")
+    std.json.push_str(mut out, r.target_version)
+    out.push_str(",\"summary\":")
+    encode_audit_summary_into(r.summary, mut out)
+    out.push_str(",\"findings\":")
+    push_findings_array(mut out, r.findings)
+    out.push_byte(125u8)
+}
+
+pub fn encode_normalize_report_into(r: NormalizeReport, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"schema_version\":")
+    std.json.push_str(mut out, r.schema_version)
+    out.push_str(",\"ok\":")
+    push_json_bool(mut out, r.ok)
+    out.push_str(",\"exit_code\":")
+    out.push_u64(r.exit_code.to_u64())
+    out.push_str(",\"source_format\":")
+    std.json.push_str(mut out, r.source_format)
+    out.push_str(",\"count\":")
+    out.push_u64(r.count)
+    out.push_str(",\"errors\":")
+    out.push_u64(r.errors)
+    out.push_str(",\"warnings\":")
+    out.push_u64(r.warnings)
+    out.push_str(",\"diagnostics\":")
+    push_diags_array(mut out, r.diagnostics)
+    out.push_byte(125u8)
+}
+
+pub fn encode_explain_report_into(r: ExplainReport, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"schema_version\":")
+    std.json.push_str(mut out, r.schema_version)
+    out.push_str(",\"ok\":")
+    push_json_bool(mut out, r.ok)
+    out.push_str(",\"exit_code\":")
+    out.push_u64(r.exit_code.to_u64())
+    out.push_str(",\"source_format\":")
+    std.json.push_str(mut out, r.source_format)
+    out.push_str(",\"count\":")
+    out.push_u64(r.count)
+    out.push_str(",\"errors\":")
+    out.push_u64(r.errors)
+    out.push_str(",\"warnings\":")
+    out.push_u64(r.warnings)
+    out.push_str(",\"diagnostics\":")
+    push_diags_array(mut out, r.diagnostics)
+    out.push_str(",\"source_findings\":")
+    push_findings_array(mut out, r.source_findings)
+    out.push_byte(125u8)
+}
+
+pub fn encode_error_json_into(msg: str, exit_code: u8, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"ok\":false,\"exit_code\":")
+    out.push_u64(exit_code.to_u64())
+    out.push_str(",\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_byte(125u8)
+}
+
+pub fn encode_error_json(msg: str, exit_code: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(msg.len().saturating_add(48u64))
+    encode_error_json_into(msg, exit_code, mut out)
+    out.into_str_lossy()
+}

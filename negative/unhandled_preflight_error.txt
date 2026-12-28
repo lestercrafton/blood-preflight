@@ -1,0 +1,5 @@
+namespace neg
+
+pub fn unhandled_audit(raw: str) -> core.PreflightReport {
+    core.run_audit_json(raw, 1u64)
+}

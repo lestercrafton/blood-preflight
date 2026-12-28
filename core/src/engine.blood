@@ -1,0 +1,442 @@
+namespace core
+
+priv fn clone_opt_str(o: Option<str>) -> Option<str> {
+    match o {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+priv fn find_habit_rule_at_line(findings: Vec<Finding>, line: u64) -> Option<str> {
+    let n = findings.len()
+    for i in 0u64..n {
+        let f = findings[i]
+        if f.stage == "habits" && f.line == line {
+            return .Some(f.rule_id.clone())
+        }
+    }
+    .None
+}
+
+priv fn enrich_normalize_traps(
+    move report: NormalizeReport,
+    snippets: Vec<str>,
+) -> NormalizeReport {
+    let NormalizeReport {
+        schema_version,
+        ok,
+        exit_code,
+        source_format,
+        count,
+        errors,
+        warnings,
+        diagnostics,
+    } = move report
+
+    let n = diagnostics.len()
+    let n_snips = snippets.len()
+    let enriched: Vec<NormalizedDiagnostic> = Vec.new()
+
+    for i in 0u64..n {
+        let d = diagnostics[i]
+        let tr = clone_opt_str(d.trap_rule)
+        if tr.is_none() && i < n_snips && snippets[i].len() > 0u64 {
+            tr = match_snippet_trap(snippets[i])
+        }
+        enriched.push(NormalizedDiagnostic {
+            stage: d.stage.clone(),
+            severity: d.severity.clone(),
+            code: d.code.clone(),
+            file: d.file.clone(),
+            line: d.line,
+            col: d.col,
+            symbol: d.symbol.clone(),
+            message: d.message.clone(),
+            hint: d.hint.clone(),
+            trap_rule: move tr,
+        })
+    }
+
+    NormalizeReport {
+        schema_version: move schema_version,
+        ok: ok,
+        exit_code: exit_code,
+        source_format: move source_format,
+        count: count,
+        errors: errors,
+        warnings: warnings,
+        diagnostics: move enriched,
+    }
+}
+
+priv fn enrich_diags_with_source(
+    diags: Vec<NormalizedDiagnostic>,
+    src: str,
+    lex: LexerResult,
+    source_findings: Vec<Finding>,
+) -> Vec<NormalizedDiagnostic> {
+    let n = diags.len()
+    let out: Vec<NormalizedDiagnostic> = Vec.new()
+    for i in 0u64..n {
+        let d = diags[i]
+        let tr = clone_opt_str(d.trap_rule)
+        if tr.is_none() && d.line > 0u64 {
+            let line_idx = d.line - 1u64
+            if line_idx < lex.lines.len() {
+                let src_line = line_text(src, lex.lines[line_idx])
+                if src_line.len() > 0u64 {
+                    tr = match_snippet_trap(src_line)
+                }
+            }
+            if tr.is_none() {
+                tr = find_habit_rule_at_line(source_findings, d.line)
+            }
+        }
+        out.push(NormalizedDiagnostic {
+            stage: d.stage.clone(),
+            severity: d.severity.clone(),
+            code: d.code.clone(),
+            file: d.file.clone(),
+            line: d.line,
+            col: d.col,
+            symbol: d.symbol.clone(),
+            message: d.message.clone(),
+            hint: d.hint.clone(),
+            trap_rule: move tr,
+        })
+    }
+    out
+}
+
+pub fn run_audit_input(input: AuditInput, audit_id: u64) -> PreflightReport fails { PreflightError } {
+    if input.source.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.source.len(), limit: MAX_INPUT_BYTES }
+    }
+    match input.manifest {
+        .Some(m) => {
+            if m.len() > MAX_INPUT_BYTES {
+                fail .PayloadTooLarge { size: m.len(), limit: MAX_INPUT_BYTES }
+            }
+        },
+        .None => {},
+    }
+    if input.file.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.file.len(), limit: MAX_INPUT_BYTES }
+    }
+    if input.target_version.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.target_version.len(), limit: MAX_INPUT_BYTES }
+    }
+
+    let file_name = if input.file.len() == 0u64 {
+        "input.blood"
+    } else {
+        input.file.clone()
+    }
+    let target = if input.target_version.len() == 0u64 {
+        DEFAULT_TARGET_VERSION
+    } else {
+        input.target_version.clone()
+    }
+
+    let lex = lex_source(input.source)
+    let findings: Vec<Finding> = Vec.with_capacity(8u64)
+
+    let p0 = begin_audit(audit_id, input.source, input.manifest, target)
+    let t1 = checkout_habits(move p0)
+    let _ = scan_habits(input.source, lex, file_name, mut findings)
+    let p1 = complete_habits(move t1)?
+
+    let t2 = checkout_compat(move p1)
+    let _ = scan_compat(input.source, lex, input.manifest, target, file_name, mut findings)
+    let p2 = complete_compat(move t2)?
+
+    let t3 = checkout_caps(move p2)
+    let caps_summary = scan_caps_and_deps(input.source, lex, input.manifest, file_name, mut findings)
+    let p3 = complete_caps(move t3)?
+
+    let report = emit_preflight_report(move p3, move findings, move caps_summary)?
+    report
+}
+
+pub fn run_audit_json(raw_json: str, audit_id: u64) -> PreflightReport fails { PreflightError } {
+    let input = parse_audit_input(raw_json)?
+    let report = run_audit_input(input, audit_id)?
+    report
+}
+
+pub fn run_compat_input(input: CompatInput) -> CompatReport fails { PreflightError } {
+    if input.source.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.source.len(), limit: MAX_INPUT_BYTES }
+    }
+    match input.manifest {
+        .Some(m) => {
+            if m.len() > MAX_INPUT_BYTES {
+                fail .PayloadTooLarge { size: m.len(), limit: MAX_INPUT_BYTES }
+            }
+        },
+        .None => {},
+    }
+    if input.file.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.file.len(), limit: MAX_INPUT_BYTES }
+    }
+    if input.target_version.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.target_version.len(), limit: MAX_INPUT_BYTES }
+    }
+
+    let file_name = if input.file.len() == 0u64 {
+        "input.blood"
+    } else {
+        input.file.clone()
+    }
+    let target = if input.target_version.len() == 0u64 {
+        DEFAULT_TARGET_VERSION
+    } else {
+        input.target_version.clone()
+    }
+
+    let lex = lex_source(input.source)
+    let findings: Vec<Finding> = Vec.with_capacity(8u64)
+    let _ = scan_compat(input.source, lex, input.manifest, target, file_name, mut findings)
+
+    let summary = summarize_findings(findings)
+    let is_compat = findings.is_empty()
+    let exit_code: u8 = if is_compat { 0u8 } else { 1u8 }
+    CompatReport {
+        schema_version: SCHEMA_VERSION,
+        ok: is_compat,
+        exit_code: exit_code,
+        compatible: is_compat,
+        target_version: move target,
+        summary: summary,
+        findings: move findings,
+    }
+}
+
+pub fn run_compat_json(raw_json: str) -> CompatReport fails { PreflightError } {
+    let input = parse_compat_input(raw_json)?
+    let report = run_compat_input(input)?
+    report
+}
+
+pub fn run_normalize_raw(raw_text: str) -> NormalizeReport fails { PreflightError } {
+    let (rep, snippets) = normalize_diagnostics_with_snippets(raw_text)?
+    enrich_normalize_traps(move rep, snippets)
+}
+
+pub fn run_normalize_input(raw: str) -> NormalizeReport fails { PreflightError } {
+    let kind = probe_json_input_kind(raw)?
+    match kind {
+        .WrapperJson => {
+            let inp = parse_normalize_input(raw)?
+            let report = run_normalize_raw(inp.raw)?
+            report
+        },
+        .RawBloodJson | .NotJson => {
+            let report = run_normalize_raw(raw)?
+            report
+        },
+    }
+}
+
+pub fn run_explain_raw_and_source(
+    text: str,
+    source_opt: Option<str>,
+) -> ExplainReport fails { PreflightError } {
+    if text.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: text.len(), limit: MAX_INPUT_BYTES }
+    }
+    match source_opt {
+        .Some(src) => {
+            if src.len() > MAX_INPUT_BYTES {
+                fail .PayloadTooLarge { size: src.len(), limit: MAX_INPUT_BYTES }
+            }
+        },
+        .None => {},
+    }
+
+    let norm = run_normalize_raw(text)?
+    let NormalizeReport {
+        schema_version,
+        ok: _,
+        exit_code: _,
+        source_format,
+        count,
+        errors,
+        warnings,
+        diagnostics,
+    } = move norm
+
+    let source_findings: Vec<Finding> = Vec.new()
+    match source_opt {
+        .Some(src) => {
+            let lex = lex_source(src)
+            let _ = scan_habits(src, lex, "input.blood", mut source_findings)
+            let _ = scan_compat(src, lex, .None, DEFAULT_TARGET_VERSION, "input.blood", mut source_findings)
+            diagnostics = enrich_diags_with_source(diagnostics, src, lex, source_findings)
+        },
+        .None => {},
+    }
+
+    let is_ok = diagnostics.is_empty() && source_findings.is_empty()
+    let exit_code: u8 = if is_ok { 0u8 } else { 1u8 }
+    ExplainReport {
+        schema_version: move schema_version,
+        ok: is_ok,
+        exit_code: exit_code,
+        source_format: move source_format,
+        count: count,
+        errors: errors,
+        warnings: warnings,
+        diagnostics: move diagnostics,
+        source_findings: move source_findings,
+    }
+}
+
+pub fn run_explain_input(raw: str) -> ExplainReport fails { PreflightError } {
+    let kind = probe_json_input_kind(raw)?
+    match kind {
+        .WrapperJson => {
+            let inp = parse_explain_input(raw)?
+            let report = run_explain_raw_and_source(inp.text, inp.source)?
+            report
+        },
+        .RawBloodJson | .NotJson => {
+            let report = run_explain_raw_and_source(raw, .None)?
+            report
+        },
+    }
+}
+
+pub fn encode_audit_json(report: PreflightReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    encode_preflight_report_into(report, mut out)
+    out.into_str_lossy()
+}
+
+pub fn encode_compat_json(report: CompatReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    encode_compat_report_into(report, mut out)
+    out.into_str_lossy()
+}
+
+pub fn encode_explain_json(report: ExplainReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    encode_explain_report_into(report, mut out)
+    out.into_str_lossy()
+}
+
+pub fn encode_normalize_json(report: NormalizeReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    encode_normalize_report_into(report, mut out)
+    out.into_str_lossy()
+}
+
+priv fn dispatch_session_bytes_into(
+    line: [u8],
+    audit_id: u64,
+    mut out: std.bytes.Bytes,
+) fails { PreflightError } {
+    let req = parse_session_request_bytes(line)?
+    let SessionRequest {
+        op,
+        source,
+        manifest,
+        target_version,
+        file,
+        text,
+        raw,
+    } = move req
+
+    if op == "ping" {
+        out.clear()
+        out.push_str("{\"ok\":true,\"exit_code\":0,\"op\":\"ping\",\"schema_version\":\"blood-preflight/v1\"}")
+        return
+    }
+    if op == "audit" {
+        let src = match source {
+            .Some(s) => s,
+            .None => fail .InvalidInput { detail: "missing required field: source" },
+        }
+        let tv = match target_version {
+            .Some(v) => v,
+            .None => DEFAULT_TARGET_VERSION,
+        }
+        let fl = match file {
+            .Some(f) => f,
+            .None => "input.blood",
+        }
+        let inp = AuditInput {
+            source: move src,
+            manifest: move manifest,
+            target_version: move tv,
+            file: move fl,
+        }
+        let rep = run_audit_input(inp, audit_id)?
+        encode_preflight_report_into(rep, mut out)
+        return
+    }
+    if op == "compat" {
+        let src = match source {
+            .Some(s) => s,
+            .None => fail .InvalidInput { detail: "missing required field: source" },
+        }
+        let tv = match target_version {
+            .Some(v) => v,
+            .None => DEFAULT_TARGET_VERSION,
+        }
+        let fl = match file {
+            .Some(f) => f,
+            .None => "input.blood",
+        }
+        let inp = CompatInput {
+            source: move src,
+            manifest: move manifest,
+            target_version: move tv,
+            file: move fl,
+        }
+        let rep = run_compat_input(inp)?
+        encode_compat_report_into(rep, mut out)
+        return
+    }
+    if op == "explain" {
+        let txt = match text {
+            .Some(t) => t,
+            .None => fail .InvalidInput { detail: "missing required field: text" },
+        }
+        let rep = run_explain_raw_and_source(txt, source)?
+        encode_explain_report_into(rep, mut out)
+        return
+    }
+    if op == "normalize" {
+        let raw_txt = match raw {
+            .Some(r) => r,
+            .None => fail .InvalidInput { detail: "missing required field: raw" },
+        }
+        let rep = run_normalize_raw(raw_txt)?
+        encode_normalize_report_into(rep, mut out)
+        return
+    }
+
+    fail .InvalidInput { detail: "unknown session op: ${op}" }
+}
+
+pub fn run_session_request_bytes_into(line: [u8], audit_id: u64, mut out: std.bytes.Bytes) {
+    try {
+        dispatch_session_bytes_into(line, audit_id, mut out)?
+    } catch {
+        e => {
+            encode_error_json_into(e.message(), e.exit_code(), mut out)
+        }
+    }
+}
+
+pub fn run_session_request_into(line: str, audit_id: u64, mut out: std.bytes.Bytes) {
+    let bytes = std.bytes.of_str(line)
+    run_session_request_bytes_into(bytes.view_of(), audit_id, mut out)
+}
+
+pub fn run_session_request_json(line: str, audit_id: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    run_session_request_into(line, audit_id, mut out)
+    out.into_str_lossy()
+}

@@ -1,0 +1,1099 @@
+namespace core
+
+// ============================================================================
+// Shared Test Helpers
+// ============================================================================
+
+priv fn has_rule(findings: Vec<Finding>, rule_id: str) -> bool {
+    let n = findings.len()
+    for i in 0u64..n {
+        if findings[i].rule_id == rule_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_diag_code(diags: Vec<NormalizedDiagnostic>, code: str) -> bool {
+    let n = diags.len()
+    for i in 0u64..n {
+        if diags[i].code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn assert_has_habit(src: str, expected_rule: str) {
+    let inp = AuditInput {
+        source: src.clone(),
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "habit_case.blood",
+    }
+    let rep = try {
+        run_audit_input(inp, 1u64)?
+    } catch {
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => {
+            assert false
+            return
+        },
+    }
+    assert !rep.ok
+    assert rep.verdict == "issues"
+    assert rep.exit_code == 1u8
+    assert rep.findings.len() > 0u64
+    let matched = false
+    let n = rep.findings.len()
+    for i in 0u64..n {
+        let f = rep.findings[i]
+        if f.rule_id == expected_rule {
+            assert f.stage == "habits"
+            assert f.line >= 1u64
+            assert f.col >= 1u64
+            assert f.hint.len() > 0u64
+            assert f.message.len() > 0u64
+            matched = true
+            break
+        }
+    }
+    assert matched
+}
+
+priv fn assert_has_compat(src: str, manifest: Option<str>, target_version: str, expected_rule: str) {
+    let m_copy: Option<str> = match manifest {
+        .Some(ms) => .Some(ms.clone()),
+        .None => .None,
+    }
+    let inp = CompatInput {
+        source: src.clone(),
+        manifest: move m_copy,
+        target_version: target_version.clone(),
+        file: "compat_case.blood",
+    }
+    let rep = try {
+        run_compat_input(inp)?
+    } catch {
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => {
+            assert false
+            return
+        },
+    }
+    assert !rep.ok
+    assert !rep.compatible
+    assert rep.exit_code == 1u8
+    assert rep.findings.len() > 0u64
+    let matched = false
+    let n = rep.findings.len()
+    for i in 0u64..n {
+        let f = rep.findings[i]
+        if f.rule_id == expected_rule {
+            assert f.stage == "compat"
+            assert f.line >= 1u64
+            assert f.col >= 1u64
+            assert f.hint.len() > 0u64
+            assert f.message.len() > 0u64
+            matched = true
+            break
+        }
+    }
+    assert matched
+}
+
+priv fn make_ansi_csi(code: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(code.len().saturating_add(4u64))
+    b.push_byte(27u8)
+    b.push_byte(91u8)
+    b.push_str(code)
+    b.into_str_lossy()
+}
+
+priv fn make_ansi_osc_bel(title: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(title.len().saturating_add(4u64))
+    b.push_byte(27u8)
+    b.push_byte(93u8)
+    b.push_str(title)
+    b.push_byte(7u8)
+    b.into_str_lossy()
+}
+
+priv fn make_ansi_osc_st(title: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(title.len().saturating_add(6u64))
+    b.push_byte(27u8)
+    b.push_byte(93u8)
+    b.push_str(title)
+    b.push_byte(27u8)
+    b.push_byte(92u8)
+    b.into_str_lossy()
+}
+
+priv fn has_esc_byte(s: str) -> bool {
+    let n = s.len()
+    for i in 0u64..n {
+        if s.byte(i) == 27u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn expect_audit_invalid_json(raw: str) -> bool {
+    try {
+        let _ = parse_audit_input(raw)?
+        false
+    } catch {
+        PreflightError.InvalidJson { .. } => true,
+        PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+}
+
+priv fn expect_audit_invalid_input(raw: str) -> bool {
+    try {
+        let _ = parse_audit_input(raw)?
+        false
+    } catch {
+        PreflightError.InvalidInput { .. } => true,
+        PreflightError.InvalidJson { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+}
+
+priv fn expect_validate_invalid_json(raw: str) -> bool {
+    try {
+        validate_json_str(raw, MAX_INPUT_BYTES)?
+        false
+    } catch {
+        PreflightError.InvalidJson { .. } => true,
+        PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+}
+
+// ============================================================================
+// 1. Clean Blood Idiomatic Tests (0 findings / 0 false positives)
+// ============================================================================
+
+test "clean idiomatic Blood syntax produces zero findings" {
+    let src = "namespace clean_app\n\n// comment trap: ** async fn let mut /* */ :: ; Some(1) http.Pool\n/// doc trap: String println!(\"x\")\n\n@derive(Copy, Eq)\npub enum Color {\n    Red,\n    Blue,\n}\n\npub enum Tok {\n    String(str),\n    Num(u64),\n}\n\npub trait Measurable {\n    fn size(self) -> u64;\n}\n\npub service Logger {\n    fn log(msg: str);\n}\n\nextern \"C\" fn c_strlen(s: str) -> u64;\n\npub fn idiomatic(xs: Vec<u64>, opt: Option<u64>, prefix: str) -> u64 {\n    let total = 0u64\n    for x in mut xs {\n        total = total + x\n    }\n    let config = 1u64\n    let dur = std.time.Duration.from_secs(config)\n    let _ = dur\n    let ok_prefix = prefix.starts_with(\"pre\")\n    let wrapped: Option<u64> = .Some(1u64)\n    let picked = match opt {\n        Some(v) => v,\n        None => 0u64,\n    }\n    let multi = \"\"\"\n** let mut /* */ Some(1) :: async fn println!(\"hi\")\n\"\"\"\n    let raw = r#\"** let mut /* */ Some(1) :: String\"#\n    if ok_prefix && multi.len() > 0u64 && raw.len() > 0u64 {\n        total + picked + wrapped.unwrap_or(0u64)\n    } else {\n        total\n    }\n}\n"
+
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "clean.blood",
+    }, 101u64)?
+
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.exit_code == 0u8
+    assert rep.findings.is_empty()
+    assert rep.summary.total == 0u64
+}
+
+test "clean forwarding layer and std.time.Duration with local config" {
+    let src = "namespace fs_layer\n\npub fn wait_cfg() -> u64 {\n    let config = 1u64\n    let d = std.time.Duration.from_secs(config)\n    d.as_secs()\n}\n\nlayer ForwardFs : std.sys.Fs needs { std.sys.Fs } {\n    ..\n}\n"
+    let manifest = "Package {\n    name: \"fs_layer\"\n    version: \"0.1.0\"\n    caps: [.Fs]\n}\n"
+
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "fs_layer.blood",
+    }, 102u64)?
+
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.exit_code == 0u8
+    assert rep.findings.is_empty()
+}
+
+test "clean test provide MemFs and Stdio.Capture on caps: [] manifest" {
+    let src = "namespace pure_pkg\n\npub fn add_vals(a: u64, b: u64) -> u64 {\n    let sum = a + b\n    sum = sum + 0u64\n    sum\n}\n\ntest \"simulated test layers\" {\n    provide { std.sys.MemFs, std.sys.Stdio.Capture } {\n        let _ = std.sys.MemFs\n        let _ = std.sys.Stdio.Capture\n        assert add_vals(2u64, 3u64) == 5u64\n    }\n}\n"
+    let manifest = "Package {\n    name: \"pure_pkg\"\n    version: \"0.1.0\"\n    caps: []\n}\n"
+
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "pure_tests.blood",
+    }, 103u64)?
+
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.exit_code == 0u8
+    assert rep.findings.is_empty()
+    assert rep.caps_summary.manifest_present
+    assert rep.caps_summary.caps_declared_explicit
+    assert rep.caps_summary.missing_caps.is_empty()
+    assert rep.caps_summary.unused_caps.is_empty()
+}
+
+// ============================================================================
+// 2. All 18 Cross-Language Habit Rules (habits.blood)
+// ============================================================================
+
+test "habits rule 01 TRAP_POW_OP" {
+    assert_has_habit("namespace p\npub fn f() -> u64 {\n    2u64 ** 3u64\n}\n", "TRAP_POW_OP")
+}
+
+test "habits rule 02 TRAP_ASYNC_FN" {
+    assert_has_habit("namespace p\npub async fn fetch() -> u64 {\n    1u64\n}\n", "TRAP_ASYNC_FN")
+    assert_has_habit("namespace p\npub fn f() -> u64 {\n    await work()\n}\n", "TRAP_ASYNC_FN")
+}
+
+test "habits rule 03 TRAP_CAMEL_STARTS_ENDS_WITH" {
+    assert_has_habit("namespace p\npub fn f(s: str) -> bool {\n    s.startsWith(\"a\")\n}\n", "TRAP_CAMEL_STARTS_ENDS_WITH")
+    assert_has_habit("namespace p\npub fn f(s: str) -> bool {\n    s.endsWith(\"z\")\n}\n", "TRAP_CAMEL_STARTS_ENDS_WITH")
+}
+
+test "habits rule 04 TRAP_JSON_JS_API" {
+    assert_has_habit("namespace p\npub fn f(s: str) -> str {\n    JSON.stringify(s)\n}\n", "TRAP_JSON_JS_API")
+    assert_has_habit("namespace p\npub fn f(s: str) -> str {\n    JSON.parse(s)\n}\n", "TRAP_JSON_JS_API")
+}
+
+test "habits rule 05 TRAP_STRING_TYPE" {
+    assert_has_habit("namespace p\npub fn f(s: String) -> String {\n    s\n}\n", "TRAP_STRING_TYPE")
+    assert_has_habit("namespace p\npub fn f() -> str {\n    let s = String.new()\n    s\n}\n", "TRAP_STRING_TYPE")
+}
+
+test "habits rule 06 TRAP_BLOCK_COMMENT without inner cascade" {
+    let src = "namespace p\npub fn f() -> u64 {\n    /** a ** b; */\n    1u64\n}\n"
+    assert_has_habit(src, "TRAP_BLOCK_COMMENT")
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "bc.blood",
+    }, 206u64)?
+    assert rep.findings.len() == 1u64
+    assert !has_rule(rep.findings, "TRAP_POW_OP")
+    assert !has_rule(rep.findings, "TRAP_SEMICOLON_STMT")
+}
+
+test "habits rule 07 TRAP_IMPORT_FROM" {
+    assert_has_habit("namespace p\nimport std.text\npub fn f() -> u64 { 1u64 }\n", "TRAP_IMPORT_FROM")
+    assert_has_habit("namespace p\nfrom std import text\npub fn f() -> u64 { 1u64 }\n", "TRAP_IMPORT_FROM")
+    assert_has_habit("namespace p\nuse std::text;\npub fn f() -> u64 { 1u64 }\n", "TRAP_IMPORT_FROM")
+}
+
+test "habits rule 08 TRAP_AS_CAST" {
+    assert_has_habit("namespace p\npub fn f(x: u8) -> u64 {\n    x as u64\n}\n", "TRAP_AS_CAST")
+}
+
+test "habits rule 09 TRAP_LET_MUT" {
+    assert_has_habit("namespace p\npub fn f() -> u64 {\n    let mut x = 1u64\n    x\n}\n", "TRAP_LET_MUT")
+}
+
+test "habits rule 10 TRAP_TRIPLE_EQ" {
+    assert_has_habit("namespace p\npub fn f(a: u64, b: u64) -> bool {\n    a === b\n}\n", "TRAP_TRIPLE_EQ")
+    assert_has_habit("namespace p\npub fn f(a: u64, b: u64) -> bool {\n    a !== b\n}\n", "TRAP_TRIPLE_EQ")
+}
+
+test "habits rule 11 TRAP_PRINTLN_MACRO" {
+    assert_has_habit("namespace p\npub fn f() {\n    println!(\"hi\")\n}\n", "TRAP_PRINTLN_MACRO")
+}
+
+test "habits rule 12 TRAP_STD_COLLECTIONS" {
+    assert_has_habit("namespace p\npub fn f() {\n    let m = std.collections.HashMap.new()\n}\n", "TRAP_STD_COLLECTIONS")
+}
+
+test "habits rule 13 TRAP_ITER_METHOD" {
+    assert_has_habit("namespace p\npub fn f(xs: Vec<u64>) -> u64 {\n    xs.iter().count()\n}\n", "TRAP_ITER_METHOD")
+}
+
+test "habits rule 14 TRAP_MISSING_NAMESPACE" {
+    assert_has_habit("pub fn f() -> u64 {\n    1u64\n}\n", "TRAP_MISSING_NAMESPACE")
+}
+
+test "habits rule 15 TRAP_MISSING_VISIBILITY" {
+    assert_has_habit("namespace p\nfn helper() -> u64 {\n    1u64\n}\n", "TRAP_MISSING_VISIBILITY")
+    assert_has_habit("namespace p\n@derive(Eq)\nstruct Pair {\n    pub a: u64,\n}\n", "TRAP_MISSING_VISIBILITY")
+}
+
+test "habits rule 16 TRAP_RUST_PATH_SEP" {
+    assert_has_habit("namespace p\npub fn f() -> Vec<u64> {\n    Vec::new()\n}\n", "TRAP_RUST_PATH_SEP")
+}
+
+test "habits rule 17 TRAP_SEMICOLON_STMT" {
+    assert_has_habit("namespace p\npub fn f() -> u64 {\n    let x = 1u64;\n    x\n}\n", "TRAP_SEMICOLON_STMT")
+    // Fixed-size array type [u64; 4] must NOT trigger TRAP_SEMICOLON_STMT
+    let clean_arr = run_audit_input(AuditInput {
+        source: "namespace p\npub const ARR: [u64; 2] = [1u64, 2u64]\n",
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "arr.blood",
+    }, 217u64)?
+    assert clean_arr.ok
+}
+
+test "habits rule 18 TRAP_BARE_SOME_OK" {
+    assert_has_habit("namespace p\npub fn f() -> Option<u64> {\n    Some(1u64)\n}\n", "TRAP_BARE_SOME_OK")
+    assert_has_habit("namespace p\npub fn f() {\n    let _ = Ok(1u64)\n}\n", "TRAP_BARE_SOME_OK")
+}
+
+// ============================================================================
+// 3. All 9 0.0.21 -> 0.0.25 Compat Rules (compat.blood)
+// ============================================================================
+
+test "compat rule 01 COMPAT_OLD_TOOLCHAIN_PIN vs target 0.0.21" {
+    let manifest_old = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.21\"\n    caps: []\n}\n"
+    let clean_src = "namespace app\npub fn ok() -> u64 {\n    1u64\n}\n"
+    assert_has_compat(clean_src, .Some(manifest_old.clone()), "0.0.25", "COMPAT_OLD_TOOLCHAIN_PIN")
+
+    let rep_21 = run_compat_input(CompatInput {
+        source: clean_src,
+        manifest: .Some(manifest_old),
+        target_version: "0.0.21",
+        file: "app.blood",
+    })?
+    assert rep_21.ok
+    assert rep_21.compatible
+    assert rep_21.exit_code == 0u8
+    assert rep_21.findings.is_empty()
+}
+
+test "compat rule 02 COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF" {
+    assert_has_compat("namespace p\npub struct Self {\n    pub x: u64,\n}\n", .None, "0.0.25", "COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF")
+    assert_has_compat("namespace p\npub type u64 = i64\n", .None, "0.0.25", "COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF")
+}
+
+test "compat rule 03 COMPAT_TRIANGULAR_PAIR_LOOP" {
+    let src = "namespace p\npub fn pairs(n: u64) -> u64 {\n    let sum = 0u64\n    for i in 0u64..n {\n        for j in (i + 1u64)..n {\n            sum = sum + j\n        }\n    }\n    sum\n}\n"
+    assert_has_compat(src, .None, "0.0.25", "COMPAT_TRIANGULAR_PAIR_LOOP")
+}
+
+test "compat rule 04 COMPAT_VM_ONLY_TEST_TAPE" {
+    let src = "namespace p\ntest \"vm only\" (seed: u64, mut t: std.Tape) {\n    let _ = t.pick(2u64)\n}\n"
+    assert_has_compat(src, .None, "0.0.25", "COMPAT_VM_ONLY_TEST_TAPE")
+}
+
+test "compat rule 05 COMPAT_HTTP_POOL_REMOVED" {
+    assert_has_compat("namespace p\npub fn f() {\n    let p = http.Pool.new()\n}\n", .None, "0.0.25", "COMPAT_HTTP_POOL_REMOVED")
+    assert_has_compat("namespace p\npub fn f(r: FetchRequest) -> u64 {\n    0u64\n}\n", .None, "0.0.25", "COMPAT_HTTP_POOL_REMOVED")
+}
+
+test "compat rule 06 COMPAT_MUTEX_WITH_TRY_REMOVED" {
+    assert_has_compat("namespace p\npub fn f(m: Mutex<u64>) {\n    m.with_try(1u64)\n}\n", .None, "0.0.25", "COMPAT_MUTEX_WITH_TRY_REMOVED")
+    assert_has_compat("namespace p\npub fn f() {\n    let _ = Mutex.with_try\n}\n", .None, "0.0.25", "COMPAT_MUTEX_WITH_TRY_REMOVED")
+}
+
+test "compat rule 07 COMPAT_META_VALUE_STACK_REMOVED" {
+    assert_has_compat("namespace p\npub fn f() -> u64 {\n    std.meta.value_stack().len()\n}\n", .None, "0.0.25", "COMPAT_META_VALUE_STACK_REMOVED")
+}
+
+test "compat rule 08 COMPAT_FS_IMPL_MISSING_NLINK" {
+    let src = "namespace p\nlayer CustomFs : std.sys.Fs {\n    fn stat(path: str) -> u64 {\n        0u64\n    }\n}\n"
+    assert_has_compat(src, .None, "0.0.25", "COMPAT_FS_IMPL_MISSING_NLINK")
+}
+
+test "compat rule 09 COMPAT_LINT_JSON_SCHEMA_V0_V1" {
+    let v0_only = "namespace p\npub fn parse_lint(c: std.json.Cursor) {\n    let _ = c.field(\"diagnostics\")\n    let _ = c.field(\"fix\")\n}\n"
+    assert_has_compat(v0_only, .None, "0.0.25", "COMPAT_LINT_JSON_SCHEMA_V0_V1")
+
+    let v0_and_v1 = "namespace p\npub fn parse_lint(c: std.json.Cursor) {\n    let _ = c.field(\"findings\")\n    let _ = c.field(\"diagnostics\")\n}\n"
+    let clean = run_compat_input(CompatInput {
+        source: v0_and_v1,
+        manifest: .None,
+        target_version: "0.0.25",
+        file: "lint_ok.blood",
+    })?
+    assert clean.compatible
+    assert clean.findings.is_empty()
+}
+
+// ============================================================================
+// 4. Manifest caps: & deps Auditor (caps_audit.blood)
+// ============================================================================
+
+test "caps audit detects CAPS_UNDECLARED" {
+    let src = "namespace p\npub fn load() -> str needs { std.sys.Fs } {\n    std.sys.Fs.read_text(\"a.txt\")\n}\n"
+    let manifest = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: []\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 401u64)?
+    assert !rep.ok
+    assert has_rule(rep.findings, "CAPS_UNDECLARED")
+    assert rep.caps_summary.missing_caps.len() == 1u64
+    assert rep.caps_summary.missing_caps[0u64] == ".Fs"
+}
+
+test "caps audit detects CAPS_OVERBROAD_UNUSED" {
+    let src = "namespace p\npub fn pure_fn(x: u64) -> u64 {\n    x + 1u64\n}\n"
+    let manifest = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: [.Net, .Process]\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 402u64)?
+    assert !rep.ok
+    assert has_rule(rep.findings, "CAPS_OVERBROAD_UNUSED")
+    assert rep.caps_summary.unused_caps.len() == 2u64
+}
+
+test "caps audit detects CAPS_OMITTED" {
+    let src = "namespace p\npub fn pure_fn(x: u64) -> u64 {\n    x + 1u64\n}\n"
+    let manifest = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 403u64)?
+    assert !rep.ok
+    assert has_rule(rep.findings, "CAPS_OMITTED")
+    assert rep.caps_summary.manifest_present
+    assert !rep.caps_summary.caps_declared_explicit
+}
+
+test "caps audit detects CAPS_MANIFEST_INVALID" {
+    let src = "namespace p\npub fn pure_fn() -> u64 {\n    1u64\n}\n"
+    let rep_empty = run_audit_input(AuditInput {
+        source: src.clone(),
+        manifest: .Some("   "),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 404u64)?
+    assert !rep_empty.ok
+    assert has_rule(rep_empty.findings, "CAPS_MANIFEST_INVALID")
+
+    let rep_bad = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some("Package { name: \"p\" "),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 405u64)?
+    assert !rep_bad.ok
+    assert has_rule(rep_bad.findings, "CAPS_MANIFEST_INVALID")
+}
+
+test "caps audit detects DEPS_UNLISTED_PACKAGE and DEPS_DUPLICATE" {
+    let src = "namespace p\npub fn call_web() -> str {\n    http.get(\"https://example.com\")\n}\n"
+    let manifest_unlisted = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: []\n    deps: []\n}\n"
+    let rep1 = run_audit_input(AuditInput {
+        source: src.clone(),
+        manifest: .Some(manifest_unlisted),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 406u64)?
+    assert !rep1.ok
+    assert has_rule(rep1.findings, "DEPS_UNLISTED_PACKAGE")
+    assert rep1.caps_summary.unlisted_deps.len() == 1u64
+    assert rep1.caps_summary.unlisted_deps[0u64] == "http"
+
+    let manifest_dup = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: []\n    deps: [Dep { name: \"http\", source: .Blood }]\n    test_deps: [Dep { name: \"http\", source: .Blood }]\n}\n"
+    let rep2 = run_audit_input(AuditInput {
+        source: src.clone(),
+        manifest: .Some(manifest_dup),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 407u64)?
+    assert !rep2.ok
+    assert has_rule(rep2.findings, "DEPS_DUPLICATE")
+
+    let manifest_clean = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: []\n    deps: [Dep { name: \"http\", source: .Blood }]\n}\n"
+    let rep_ok = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest_clean),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 408u64)?
+    assert rep_ok.ok
+    assert rep_ok.findings.is_empty()
+}
+
+test "caps audit None manifest skips caps checks cleanly" {
+    let src = "namespace p\npub fn call_web() -> str needs { std.sys.Net } {\n    let _ = std.sys.Net\n    http.get(\"https://example.com\")\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 409u64)?
+    assert rep.ok
+    assert !rep.caps_summary.manifest_present
+    assert rep.findings.is_empty()
+}
+
+test "caps audit local scope bindings for params, loops, patterns, and closures do not trigger DEPS_UNLISTED_PACKAGE" {
+    let src = "namespace p\n\npub struct Cfg {\n    pub x: u64,\n}\n\npub fn apply_fn(xs: Vec<Cfg>, f: (Cfg) -> u64) -> u64 {\n    let acc = 0u64\n    for c in xs {\n        acc = acc + f(c)\n    }\n    acc\n}\n\npub fn f(config: Cfg, xs: Vec<Cfg>, o: Option<Cfg>) -> u64 needs { std.sys.Stdio } {\n    let _ = std.sys.Stdio\n    let a = config.x\n    let b = 0u64\n    for config in xs {\n        b = b + config.x\n    }\n    let c = match o {\n        .Some(config) => config.x,\n        .None => 0u64,\n    }\n    let d = if o is .Some(config) {\n        config.x\n    } else {\n        0u64\n    }\n    let .Some(config) = o else {\n        return a + b + c + d\n    }\n    let e = apply_fn(xs, { config => config.x })\n    a + b + c + d + config.x + e\n}\n"
+    let manifest = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: [.Stdio]\n    deps: []\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 410u64)?
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.findings.is_empty()
+    assert rep.caps_summary.unlisted_deps.is_empty()
+}
+
+test "caps audit detects genuine unlisted dep in sibling fn or None arm despite local bindings" {
+    let manifest = "Package {\n    name: \"p\"\n    version: \"0.1.0\"\n    caps: []\n    deps: []\n}\n"
+
+    let sibling_src = "namespace p\n\npub struct Cfg {\n    pub x: u64,\n}\n\npub fn f(config: Cfg) -> u64 {\n    config.x\n}\n\npub fn g() -> str {\n    config.load()\n}\n"
+    let rep_sibling = run_audit_input(AuditInput {
+        source: sibling_src,
+        manifest: .Some(manifest.clone()),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 411u64)?
+    assert !rep_sibling.ok
+    assert has_rule(rep_sibling.findings, "DEPS_UNLISTED_PACKAGE")
+    assert rep_sibling.caps_summary.unlisted_deps.len() == 1u64
+    assert rep_sibling.caps_summary.unlisted_deps[0u64] == "config"
+
+    let none_arm_src = "namespace p\n\npub struct Cfg {\n    pub x: u64,\n}\n\npub fn h(o: Option<Cfg>) -> u64 {\n    match o {\n        .Some(config) => config.x,\n        .None => config.load(),\n    }\n}\n"
+    let rep_none = run_audit_input(AuditInput {
+        source: none_arm_src,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "p.blood",
+    }, 412u64)?
+    assert !rep_none.ok
+    assert has_rule(rep_none.findings, "DEPS_UNLISTED_PACKAGE")
+    assert rep_none.caps_summary.unlisted_deps.len() == 1u64
+    assert rep_none.caps_summary.unlisted_deps[0u64] == "config"
+}
+
+// ============================================================================
+// 5. Diagnostic Normalizer (diag_norm.blood) & explain/normalize
+// ============================================================================
+
+test "normalize strips ANSI CSI/OSC, parses load/check, and attaches trap_rule" {
+    let csi_red = make_ansi_csi("31m")
+    let csi_reset = make_ansi_csi("0m")
+    let osc_bel = make_ansi_osc_bel("0;blood check")
+    let osc_st = make_ansi_osc_st("8;;")
+    let raw = "${osc_bel}${csi_red}[check] rejected syntax_error (app.blood:4:9): unexpected '*'${csi_reset}\n  4 | let x = 2 ** 3\n${osc_st}[load] rejected toolchain_pin (package.blood:2:5): package pins Blood 0.0.21\n"
+
+    let rep = run_normalize_raw(raw)?
+    assert !rep.ok
+    assert rep.exit_code == 1u8
+    assert rep.source_format == "ansi_text"
+    assert rep.count == 2u64
+    assert rep.diagnostics[0u64].stage == "check"
+    assert rep.diagnostics[0u64].code == "syntax_error"
+    assert rep.diagnostics[0u64].file == "app.blood"
+    assert rep.diagnostics[0u64].line == 4u64
+    assert rep.diagnostics[0u64].col == 9u64
+    assert rep.diagnostics[0u64].trap_rule == .Some("TRAP_POW_OP")
+    assert !has_esc_byte(rep.diagnostics[0u64].message)
+    assert rep.diagnostics[1u64].stage == "load"
+    assert rep.diagnostics[1u64].code == "toolchain_pin"
+}
+
+test "normalize blood --json check with telemetry and refusals" {
+    let check_json = "{\"ok\":false,\"diagnostics\":[\"[check] rejected cannot_mutate_immutable_borrow (src/main.blood:10:5): cannot mutate immutable borrow\"],\"work\":42,\"causes\":[\"borrow\"],\"answers\":7,\"head\":\"main\",\"roots\":[\"r\"]}"
+    let rep = run_normalize_input(check_json)?
+    assert !rep.ok
+    assert rep.exit_code == 1u8
+    assert rep.source_format == "blood_check_json"
+    assert rep.count == 1u64
+    assert rep.diagnostics[0u64].code == "cannot_mutate_immutable_borrow"
+    assert rep.diagnostics[0u64].file == "src/main.blood"
+    assert rep.diagnostics[0u64].line == 10u64
+    assert rep.diagnostics[0u64].col == 5u64
+    assert rep.diagnostics[0u64].hint.len() > 0u64
+
+    let refused = run_normalize_input("{\"ok\":false,\"error\":\"workspace_refused\",\"message\":\"workspace grant missing\"}")?
+    assert refused.source_format == "blood_check_refusal"
+    assert refused.count == 1u64
+    assert refused.diagnostics[0u64].code == "workspace_refused"
+
+    let no_proj = run_normalize_input("{\"ok\":false,\"error\":\"no_project\",\"message\":\"no package.blood\"}")?
+    assert no_proj.source_format == "blood_check_refusal"
+    assert no_proj.count == 1u64
+    assert no_proj.diagnostics[0u64].code == "no_project"
+}
+
+test "normalize blood lint --json v0, v1, and v0+v1 without double counting" {
+    let v0 = "{\"diagnostics\":[{\"code\":\"unused_local\",\"severity\":\"warning\",\"symbol\":\"tmp\",\"span\":{\"file\":\"a.blood\",\"line\":3,\"col\":9},\"message\":\"unused local 'tmp'\",\"fix\":\"prefix with _\"}]}"
+    let r0 = run_normalize_input(v0)?
+    assert r0.source_format == "blood_lint_v0"
+    assert r0.count == 1u64
+    assert r0.warnings == 1u64
+    assert r0.diagnostics[0u64].code == "unused_local"
+    assert r0.diagnostics[0u64].symbol == "tmp"
+
+    let v1 = "{\"findings\":[{\"rule\":\"dead_code\",\"severity\":\"warning\",\"def_name\":\"helper\",\"span\":{\"file\":\"a.blood\",\"line\":7,\"col\":1},\"message\":\"unused function\",\"suggestion\":\"remove or make pub\"}]}"
+    let r1 = run_normalize_input(v1)?
+    assert r1.source_format == "blood_lint_v1"
+    assert r1.count == 1u64
+    assert r1.diagnostics[0u64].code == "dead_code"
+    assert r1.diagnostics[0u64].symbol == "helper"
+
+    let both = "{\"findings\":[{\"rule\":\"unused_local\",\"severity\":\"warning\",\"def_name\":\"x\",\"span\":{\"file\":\"a.blood\",\"line\":2,\"col\":5},\"message\":\"unused\",\"suggestion\":\"rename to _x\"}],\"diagnostics\":[{\"code\":\"unused_local\",\"severity\":\"warning\",\"symbol\":\"x\",\"span\":{\"file\":\"a.blood\",\"line\":2,\"col\":5},\"message\":\"unused\",\"fix\":\"rename to _x\"}]}"
+    let rb = run_normalize_input(both)?
+    assert rb.source_format == "blood_lint_v0_v1"
+    assert rb.count == 1u64
+    assert rb.diagnostics.len() == 1u64
+    assert rb.diagnostics[0u64].hint == "rename to _x"
+}
+
+test "normalize blood test --json extracts refusals and failing choices" {
+    let test_json = "{\"refusals\":[{\"name\":\"refused_test\",\"why\":\"missing capability .Fs\"}],\"choices\":[{\"name\":\"passing_test\",\"observation\":{\"stop\":\"Passed\",\"detail\":\"\"}},{\"name\":\"failing_test\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"assert failed at line 12\"}}]}"
+    let rep = run_normalize_input(test_json)?
+    assert !rep.ok
+    assert rep.exit_code == 1u8
+    assert rep.source_format == "blood_test_json"
+    assert rep.count == 2u64
+    assert has_diag_code(rep.diagnostics, "test_refusal")
+    assert has_diag_code(rep.diagnostics, "assertion_failed")
+    assert rep.diagnostics[0u64].message == "missing capability .Fs"
+    assert rep.diagnostics[1u64].message == "assert failed at line 12"
+}
+
+test "explain wrapper combines normalized diagnostic and source habit findings" {
+    let payload = "{\"text\":\"[check] rejected syntax_error (main.blood:3:5): unexpected '*'\",\"source\":\"namespace main\\npub fn f() -> u64 {\\n    2u64 ** 3u64\\n}\\n\"}"
+    let rep = run_explain_input(payload)?
+    assert !rep.ok
+    assert rep.exit_code == 1u8
+    assert rep.count == 1u64
+    assert rep.diagnostics[0u64].code == "syntax_error"
+    assert rep.diagnostics[0u64].trap_rule == .Some("TRAP_POW_OP")
+    assert has_rule(rep.source_findings, "TRAP_POW_OP")
+}
+
+// ============================================================================
+// 6. JSON Guard & Linear State Machine (json_guard.blood, linear.blood)
+// ============================================================================
+
+test "json_guard rejects duplicate keys including unicode escapes, NaN/Infinity, trailing tokens, unknown and missing fields" {
+    assert expect_audit_invalid_json("{\"source\":\"namespace p\\n\",\"source\":\"namespace q\\n\"}")
+    assert expect_audit_invalid_json("{\"\\u0073ource\":\"namespace p\\n\",\"source\":\"namespace q\\n\"}")
+    assert expect_validate_invalid_json("{\"a\":{\"x\":1,\"\\u0078\":2}}")
+
+    assert expect_audit_invalid_json("{\"source\":\"namespace p\\n\",\"extra\":NaN}")
+    assert expect_validate_invalid_json("{\"x\":Infinity}")
+    assert expect_validate_invalid_json("{\"x\":-Infinity}")
+
+    assert expect_audit_invalid_json("{\"source\":\"namespace p\\n\"} 123")
+    assert expect_audit_invalid_input("{\"source\":\"namespace p\\n\",\"unknown_field\":true}")
+    assert expect_audit_invalid_input("{}")
+
+    let missing_explain_text = try {
+        let _ = parse_explain_input("{\"source\":null}")?
+        false
+    } catch {
+        PreflightError.InvalidInput { .. } => true,
+        PreflightError.InvalidJson { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+    assert missing_explain_text
+
+    let too_large = try {
+        validate_json_str("{}", 1u64)?
+        false
+    } catch {
+        PreflightError.PayloadTooLarge { .. } => true,
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.IncompleteAudit { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+    assert too_large
+}
+
+test "linear state machine enforces stage order and completeness" {
+    // IncompleteAudit at each missing stage
+    let p_missing_habits = begin_audit(1u64, "namespace p\n", .None, "0.0.25")
+    let f0: Vec<Finding> = Vec.new()
+    let cs0 = empty_caps_summary()
+    let got_missing_habits = try {
+        let _ = emit_preflight_report(move p_missing_habits, move f0, move cs0)?
+        false
+    } catch {
+        PreflightError.IncompleteAudit { missing_stage } => missing_stage == "habits",
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+    assert got_missing_habits
+
+    let p_h_start = begin_audit(2u64, "namespace p\n", .None, "0.0.25")
+    let t_h = checkout_habits(move p_h_start)
+    let p_only_habits = complete_habits(move t_h)?
+    assert p_only_habits.has_habits()
+    assert !p_only_habits.has_compat()
+    let f1: Vec<Finding> = Vec.new()
+    let cs1 = empty_caps_summary()
+    let got_missing_compat = try {
+        let _ = emit_preflight_report(move p_only_habits, move f1, move cs1)?
+        false
+    } catch {
+        PreflightError.IncompleteAudit { missing_stage } => missing_stage == "compat",
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+    assert got_missing_compat
+
+    let p_c_start = begin_audit(3u64, "namespace p\n", .None, "0.0.25")
+    let p_c_h = complete_habits(checkout_habits(move p_c_start))?
+    let p_h_c = complete_compat(checkout_compat(move p_c_h))?
+    assert p_h_c.has_compat()
+    assert !p_h_c.has_caps()
+    let f2: Vec<Finding> = Vec.new()
+    let cs2 = empty_caps_summary()
+    let got_missing_caps = try {
+        let _ = emit_preflight_report(move p_h_c, move f2, move cs2)?
+        false
+    } catch {
+        PreflightError.IncompleteAudit { missing_stage } => missing_stage == "caps",
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.InvalidStage { .. } => false,
+    }
+    assert got_missing_caps
+
+    // InvalidStage: wrong token passed to complete_compat
+    let p_bad_stage = begin_audit(4u64, "namespace p\n", .None, "0.0.25")
+    let t_wrong = checkout_habits(move p_bad_stage)
+    let got_invalid_stage = try {
+        let p_never = complete_compat(move t_wrong)?
+        let f_never: Vec<Finding> = Vec.new()
+        let _ = emit_preflight_report(move p_never, move f_never, empty_caps_summary())?
+        false
+    } catch {
+        PreflightError.InvalidStage { .. } => true,
+        PreflightError.InvalidJson { .. }
+        | PreflightError.InvalidInput { .. }
+        | PreflightError.PayloadTooLarge { .. }
+        | PreflightError.IncompleteAudit { .. } => false,
+    }
+    assert got_invalid_stage
+
+    // Full valid 3-stage completion
+    let p0 = begin_audit(5u64, "namespace p\n", .None, "0.0.25")
+    let p1 = complete_habits(checkout_habits(move p0))?
+    let p2 = complete_compat(checkout_compat(move p1))?
+    let p3 = complete_caps(checkout_caps(move p2))?
+    let f_ok: Vec<Finding> = Vec.new()
+    let report = emit_preflight_report(move p3, move f_ok, empty_caps_summary())?
+    assert report.ok
+    assert report.verdict == "clean"
+    assert report.exit_code == 0u8
+}
+
+// ============================================================================
+// 7. Seeded Property Tests (std.tape.fresh(seed), --engine vm & --release)
+// ============================================================================
+
+priv fn pick_trap_text(idx: u64) -> str {
+    if idx == 0u64 {
+        "2 ** 3"
+    } else if idx == 1u64 {
+        "async fn f() { await x() }"
+    } else if idx == 2u64 {
+        "s.startsWith(\"a\")"
+    } else if idx == 3u64 {
+        "JSON.parse(s)"
+    } else if idx == 4u64 {
+        "let x: String = String.new()"
+    } else if idx == 5u64 {
+        "/* block ** comment; */"
+    } else if idx == 6u64 {
+        "import std.io"
+    } else if idx == 7u64 {
+        "x as u64"
+    } else if idx == 8u64 {
+        "let mut y = 1;"
+    } else if idx == 9u64 {
+        "a === b"
+    } else if idx == 10u64 {
+        "println!(\"hi\")"
+    } else if idx == 11u64 {
+        "std.collections.HashMap"
+    } else if idx == 12u64 {
+        "xs.iter()"
+    } else if idx == 13u64 {
+        "Vec::new()"
+    } else if idx == 14u64 {
+        "Some(1)"
+    } else {
+        "http.Pool std.meta.value_stack"
+    }
+}
+
+test "prop strings and comments embedding foreign traps never trigger findings" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let count = t.uint_span(4u64, 14u64)
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    buf.push_str("namespace prop_clean\n\npub fn safe_traps() -> u64 {\n")
+
+    for i in 0u64..count {
+        let trap = pick_trap_text(t.pick(16u64))
+        let kind = t.pick(4u64)
+        if kind == 0u64 {
+            buf.push_str("    // comment ")
+            buf.push_str(trap)
+            buf.push_str("\n")
+        } else if kind == 1u64 {
+            buf.push_str("    let s_")
+            buf.push_u64(i)
+            buf.push_str(" = ")
+            std.json.push_str(mut buf, trap)
+            buf.push_str("\n    let _ = s_")
+            buf.push_u64(i)
+            buf.push_str("\n")
+        } else if kind == 2u64 {
+            buf.push_str("    let m_")
+            buf.push_u64(i)
+            buf.push_str(" = \"\"\"\n")
+            buf.push_str(trap)
+            buf.push_str("\n\"\"\"\n    let _ = m_")
+            buf.push_u64(i)
+            buf.push_str("\n")
+        } else {
+            buf.push_str("    let r_")
+            buf.push_u64(i)
+            buf.push_str(" = r##\"")
+            buf.push_str(trap)
+            buf.push_str("\"##\n    let _ = r_")
+            buf.push_u64(i)
+            buf.push_str("\n")
+        }
+    }
+
+    buf.push_str("    1u64\n}\n")
+    let src = buf.into_str_lossy()
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "prop_clean.blood",
+    }, seed)?
+
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.exit_code == 0u8
+    assert rep.findings.is_empty()
+}
+
+priv fn pick_habit_stmt(idx: u64) -> str {
+    if idx == 0u64 {
+        "    let p = 2u64 ** 3u64\n"
+    } else if idx == 1u64 {
+        "    let mut x = 1u64\n"
+    } else if idx == 2u64 {
+        "    let b = \"abc\".startsWith(\"a\")\n"
+    } else if idx == 3u64 {
+        "    let j = JSON.stringify(\"x\")\n"
+    } else if idx == 4u64 {
+        "    let s = String.new()\n"
+    } else if idx == 5u64 {
+        "    /* block comment */\n"
+    } else if idx == 6u64 {
+        "    let cast_v = 1u8 as u64\n"
+    } else if idx == 7u64 {
+        "    let eq = 1u64 === 1u64\n"
+    } else if idx == 8u64 {
+        "    println!(\"hi\")\n"
+    } else if idx == 9u64 {
+        "    let v = Vec::new()\n"
+    } else if idx == 10u64 {
+        "    let z = 1u64;\n"
+    } else {
+        "    let o = Some(1u64)\n"
+    }
+}
+
+test "prop valid habit traps yield issues exit 1 and valid json roundtrip" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let count = t.uint_span(1u64, 5u64)
+    let buf = std.bytes.Bytes.with_capacity(256u64)
+    buf.push_str("namespace prop_traps\n\npub fn buggy() {\n")
+    for _ in 0u64..count {
+        buf.push_str(pick_habit_stmt(t.pick(12u64)))
+    }
+    buf.push_str("}\n")
+    let src = buf.into_str_lossy()
+
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "prop_traps.blood",
+    }, seed)?
+
+    assert !rep.ok
+    assert rep.verdict == "issues"
+    assert rep.exit_code == 1u8
+    assert rep.findings.len() > 0u64
+    assert rep.summary.habits_count > 0u64
+
+    let encoded = encode_audit_json(rep)
+    validate_json_str(encoded, MAX_INPUT_BYTES)?
+
+    let bytes = std.bytes.of_str(encoded)
+    let slice = bytes.view_of()
+    let cur = std.json.Cursor.new(slice)
+    let saw_verdict = false
+    let saw_exit = false
+    let json_ok = try {
+        loop {
+            let fo = cur.next_field()?
+            match fo {
+                .Some(f) => {
+                    if f.key_eq("verdict") {
+                        assert f.value.as_str()? == "issues"
+                        saw_verdict = true
+                    } else if f.key_eq("exit_code") {
+                        assert f.value.as_u64()? == 1u64
+                        saw_exit = true
+                    } else {
+                        let fv = f.value
+                        fv.skip_value()?
+                    }
+                },
+                .None => break,
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert json_ok
+    assert saw_verdict
+    assert saw_exit
+}
+
+priv fn pick_diag_code(idx: u64) -> str {
+    if idx == 0u64 {
+        "syntax_error"
+    } else if idx == 1u64 {
+        "cannot_mutate_immutable_borrow"
+    } else if idx == 2u64 {
+        "unhandled_failure"
+    } else {
+        "linear_not_consumed"
+    }
+}
+
+priv fn pick_ansi_noise(idx: u64) -> str {
+    if idx == 0u64 {
+        make_ansi_csi("31m")
+    } else if idx == 1u64 {
+        make_ansi_csi("1;33m")
+    } else if idx == 2u64 {
+        make_ansi_csi("0m")
+    } else if idx == 3u64 {
+        make_ansi_osc_bel("0;blood")
+    } else {
+        make_ansi_osc_st("8;;https://blood-lang.org")
+    }
+}
+
+test "prop ansi csi and osc strip cleanly without losing codes or counts" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let n_diags = t.uint_span(1u64, 4u64)
+    let expected_codes: Vec<str> = Vec.new()
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+
+    for i in 0u64..n_diags {
+        let code = pick_diag_code(t.pick(4u64))
+        expected_codes.push(code.clone())
+        let pre = pick_ansi_noise(t.pick(5u64))
+        let mid = pick_ansi_noise(t.pick(5u64))
+        let post = pick_ansi_noise(t.pick(5u64))
+        let line_no = i + 1u64
+        buf.push_str(pre)
+        buf.push_str("[check] rejected ")
+        buf.push_str(code)
+        buf.push_str(" (mod_")
+        buf.push_u64(i)
+        buf.push_str(".blood:")
+        buf.push_u64(line_no)
+        buf.push_str(":5): ")
+        buf.push_str(mid)
+        buf.push_str("failure detail")
+        buf.push_str(post)
+        buf.push_str("\n")
+    }
+
+    let raw = buf.into_str_lossy()
+    let rep = run_normalize_raw(raw)?
+    assert !rep.ok
+    assert rep.exit_code == 1u8
+    assert rep.count == n_diags
+    assert rep.diagnostics.len() == n_diags
+    for i in 0u64..n_diags {
+        assert rep.diagnostics[i].code == expected_codes[i]
+        assert !has_esc_byte(rep.diagnostics[i].message)
+        assert !has_esc_byte(rep.diagnostics[i].hint)
+    }
+}
+
+test "prop json_guard roundtrip and strict rejection invariants" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let mode = t.pick(4u64)
+
+    if mode == 0u64 {
+        let buf = std.bytes.Bytes.with_capacity(128u64)
+        buf.push_str("{\"source\":")
+        std.json.push_str(mut buf, "namespace prop_ok\npub fn id(x: u64) -> u64 {\n    x\n}\n")
+        if t.bool() {
+            buf.push_str(",\"manifest\":")
+            std.json.push_str(mut buf, "Package {\n    name: \"prop_ok\"\n    version: \"0.1.0\"\n    caps: []\n}\n")
+        }
+        buf.push_str("}")
+        let raw_json = buf.into_str_lossy()
+        let rep = run_audit_json(raw_json, seed)?
+        assert rep.ok
+        assert rep.exit_code == 0u8
+        let encoded = encode_audit_json(rep)
+        validate_json_str(encoded, MAX_INPUT_BYTES)?
+    } else if mode == 1u64 {
+        let payload = if t.bool() {
+            "{\"source\":\"namespace a\\n\",\"source\":\"namespace b\\n\"}"
+        } else {
+            "{\"\\u0073ource\":\"namespace a\\n\",\"source\":\"namespace b\\n\"}"
+        }
+        assert expect_audit_invalid_json(payload)
+    } else if mode == 2u64 {
+        let k = t.pick(4u64)
+        let payload = if k == 0u64 {
+            "{\"source\":\"namespace a\\n\",\"v\":NaN}"
+        } else if k == 1u64 {
+            "{\"source\":\"namespace a\\n\",\"v\":Infinity}"
+        } else if k == 2u64 {
+            "{\"source\":\"namespace a\\n\",\"v\":-Infinity}"
+        } else {
+            "{\"source\":\"namespace a\\n\"} trailing"
+        }
+        assert expect_audit_invalid_json(payload)
+    } else {
+        let payload = if t.bool() {
+            "{\"source\":\"namespace a\\n\",\"extra_unknown\":42}"
+        } else {
+            "{\"file\":\"a.blood\"}"
+        }
+        assert expect_audit_invalid_input(payload)
+    }
+}

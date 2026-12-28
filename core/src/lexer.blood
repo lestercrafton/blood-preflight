@@ -1,0 +1,857 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum LexKind {
+    Ident,
+    Number,
+    StrLit,
+    CharLit,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Dot,
+    DotDot,
+    DotDotEq,
+    Comma,
+    Colon,
+    ColonColon,
+    Semi,
+    Arrow,
+    FatArrow,
+    At,
+    Bang,
+    Question,
+    Hash,
+    Dollar,
+    Tilde,
+    Star,
+    StarStar,
+    Eq,
+    EqEq,
+    EqEqEq,
+    BangEq,
+    BangEqEq,
+    Plus,
+    Minus,
+    Slash,
+    Percent,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Shl,
+    Shr,
+    Amp,
+    AmpAmp,
+    Pipe,
+    PipePipe,
+    Caret,
+    Other,
+}
+
+@derive(Copy, Eq, Show)
+pub struct LexToken {
+    pub kind: LexKind,
+    pub start: u64,
+    pub end: u64,
+    pub line: u64,
+    pub col: u64,
+    pub line_idx: u32,
+    pub brace_depth: u32,
+    pub paren_depth: u32,
+    pub bracket_depth: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub struct LineInfo {
+    pub line: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct BlockCommentSpan {
+    pub start: u64,
+    pub end: u64,
+    pub line: u64,
+    pub col: u64,
+    pub line_idx: u64,
+    pub closed: bool,
+}
+
+@derive(Eq, Show)
+pub struct LexerResult {
+    pub tokens: Vec<LexToken>,
+    pub lines: Vec<LineInfo>,
+    pub block_comments: Vec<BlockCommentSpan>,
+}
+
+pub fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+pub fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn is_hex_digit(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 70u8)
+        || (b >= 97u8 && b <= 102u8)
+}
+
+pub fn slice_str(src: str, start: u64, end: u64) -> str {
+    let n = src.len()
+    let s = if start > n { n } else { start }
+    let e = if end > n { n } else { end }
+    if e <= s {
+        return ""
+    }
+    let count = e - s
+    let buf = std.bytes.Bytes.with_capacity(count)
+    buf.push_str_range(src, s, count)
+    buf.into_str_lossy()
+}
+
+pub fn tok_str(src: str, tok: LexToken) -> str {
+    slice_str(src, tok.start, tok.end)
+}
+
+pub fn tok_eq(src: str, tok: LexToken, want: str) -> bool {
+    let wlen = want.len()
+    if tok.end < tok.start {
+        return false
+    }
+    if tok.end - tok.start != wlen {
+        return false
+    }
+    if wlen == 0u64 {
+        return true
+    }
+    if src.byte(tok.start) != want.byte(0u64) {
+        return false
+    }
+    for i in 1u64..wlen {
+        if src.byte(tok.start + i) != want.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn line_text(src: str, info: LineInfo) -> str {
+    slice_str(src, info.start, info.end)
+}
+
+pub fn line_snippet_at(src: str, res: LexerResult, line_idx: u64) -> str {
+    if line_idx < res.lines.len() {
+        truncate_snippet(line_text(src, res.lines[line_idx]))
+    } else {
+        ""
+    }
+}
+
+pub fn token_line_snippet(src: str, res: LexerResult, tok: LexToken) -> str {
+    let idx = tok.line_idx.to_u64()
+    if idx < res.lines.len() {
+        truncate_snippet(line_text(src, res.lines[idx]))
+    } else {
+        truncate_snippet(tok_str(src, tok))
+    }
+}
+
+priv fn push_line(mut lines: Vec<LineInfo>, line: u64, line_start: u64, lf_pos: u64, src: str) {
+    let end = if lf_pos > line_start && src.byte(lf_pos - 1u64) == 13u8 {
+        lf_pos - 1u64
+    } else {
+        lf_pos
+    }
+    lines.push(LineInfo {
+        line: line,
+        start: line_start,
+        end: end,
+    })
+}
+
+priv fn utf8_char_step(src: str, pos: u64, n: u64) -> u64 {
+    if pos >= n {
+        return 0u64
+    }
+    let b0 = src.byte(pos)
+    if b0 < 128u8 {
+        return 1u64
+    }
+    let step: u64 = 1u64
+    while pos + step < n && step < 4u64 && (src.byte(pos + step) & 192u8) == 128u8 {
+        step = step + 1u64
+    }
+    step
+}
+
+priv fn probe_raw_string_hashes(src: str, hash_start: u64, n: u64) -> Option<u64> {
+    let p = hash_start
+    let hashes: u64 = 0u64
+    while p < n && src.byte(p) == 35u8 {
+        hashes = hashes + 1u64
+        p = p + 1u64
+    }
+    if p < n && src.byte(p) == 34u8 {
+        .Some(hashes)
+    } else {
+        .None
+    }
+}
+
+priv fn probe_char_lit_end(src: str, quote_pos: u64, n: u64) -> Option<u64> {
+    let p = quote_pos + 1u64
+    if p >= n {
+        return .None
+    }
+    let b = src.byte(p)
+    if b == 10u8 || b == 13u8 || b == 39u8 {
+        return .None
+    }
+    if b == 92u8 {
+        // Escaped char literal like '\n', '\'', '\\', '\x7f', '\u{10FFFF}'
+        p = p + 1u64
+        if p >= n {
+            return .None
+        }
+        let esc = src.byte(p)
+        if esc == 10u8 || esc == 13u8 {
+            return .None
+        }
+        p = p + 1u64
+        let limit = if p + 12u64 < n { p + 12u64 } else { n }
+        while p < limit {
+            let c = src.byte(p)
+            if c == 39u8 {
+                return .Some(p + 1u64)
+            }
+            if c == 10u8 || c == 13u8 {
+                return .None
+            }
+            p = p + 1u64
+        }
+        return .None
+    }
+    let step = utf8_char_step(src, p, n)
+    let after = p + step
+    if after < n && src.byte(after) == 39u8 {
+        .Some(after + 1u64)
+    } else {
+        .None
+    }
+}
+
+pub fn lex_source(src: str) -> LexerResult {
+    let n = src.len()
+    let tokens: Vec<LexToken> = Vec.with_capacity(n / 4u64 + 16u64)
+    let lines: Vec<LineInfo> = Vec.with_capacity(n / 24u64 + 8u64)
+    let block_comments: Vec<BlockCommentSpan> = Vec.with_capacity(4u64)
+
+    let i: u64 = 0u64
+    let line: u64 = 1u64
+    let line_idx_u32: u32 = 0u32
+    let col: u64 = 1u64
+    let line_start: u64 = 0u64
+    let brace_depth: u32 = 0u32
+    let paren_depth: u32 = 0u32
+    let bracket_depth: u32 = 0u32
+
+    while i < n {
+        let b = src.byte(i)
+
+        // Newline
+        if b == 10u8 {
+            push_line(mut lines, line, line_start, i, src)
+            i = i + 1u64
+            line = line + 1u64
+            line_idx_u32 = line_idx_u32.saturating_add(1u32)
+            col = 1u64
+            line_start = i
+            continue
+        }
+
+        // Carriage return
+        if b == 13u8 {
+            i = i + 1u64
+            continue
+        }
+
+        // Horizontal whitespace run
+        if b == 32u8 || b == 9u8 {
+            let ws_start = i
+            i = i + 1u64
+            while i < n {
+                let wb = src.byte(i)
+                if wb == 32u8 || wb == 9u8 {
+                    i = i + 1u64
+                } else {
+                    break
+                }
+            }
+            col = col + (i - ws_start)
+            continue
+        }
+
+        // Line comment // or /// (SIMD newline scan)
+        if b == 47u8 && i + 1u64 < n {
+            let nb = src.byte(i + 1u64)
+            if nb == 47u8 {
+                i = std.text.find_byte_in(src, i + 2u64, n, 10u8)
+                continue
+            }
+            // Block comment /* ... */
+            if nb == 42u8 {
+                let bc_start = i
+                let bc_line = line
+                let bc_col = col
+                let bc_line_idx = lines.len()
+                let closed = false
+                i = i + 2u64
+                col = col + 2u64
+                while i < n {
+                    let c = src.byte(i)
+                    if c == 42u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+                        i = i + 2u64
+                        col = col + 2u64
+                        closed = true
+                        break
+                    }
+                    if c == 10u8 {
+                        push_line(mut lines, line, line_start, i, src)
+                        i = i + 1u64
+                        line = line + 1u64
+                        line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                        col = 1u64
+                        line_start = i
+                    } else if c == 13u8 {
+                        i = i + 1u64
+                    } else {
+                        let step = utf8_char_step(src, i, n)
+                        i = i + step
+                        col = col + 1u64
+                    }
+                }
+                block_comments.push(BlockCommentSpan {
+                    start: bc_start,
+                    end: i,
+                    line: bc_line,
+                    col: bc_col,
+                    line_idx: bc_line_idx,
+                    closed: closed,
+                })
+                continue
+            }
+        }
+
+        // Multiline block string """..."""
+        if b == 34u8 && i + 2u64 < n && src.byte(i + 1u64) == 34u8 && src.byte(i + 2u64) == 34u8 {
+            let tok_start = i
+            let tok_line = line
+            let tok_col = col
+            let tok_line_idx = line_idx_u32
+            i = i + 3u64
+            col = col + 3u64
+            while i < n {
+                let c = src.byte(i)
+                if c == 92u8 && i + 1u64 < n {
+                    let next_b = src.byte(i + 1u64)
+                    if next_b == 10u8 {
+                        push_line(mut lines, line, line_start, i + 1u64, src)
+                        i = i + 2u64
+                        line = line + 1u64
+                        line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                        col = 1u64
+                        line_start = i
+                    } else {
+                        i = i + 1u64
+                        col = col + 1u64
+                        let step = utf8_char_step(src, i, n)
+                        i = i + step
+                        col = col + 1u64
+                    }
+                } else if c == 34u8 && i + 2u64 < n && src.byte(i + 1u64) == 34u8 && src.byte(i + 2u64) == 34u8 {
+                    i = i + 3u64
+                    col = col + 3u64
+                    break
+                } else if c == 10u8 {
+                    push_line(mut lines, line, line_start, i, src)
+                    i = i + 1u64
+                    line = line + 1u64
+                    line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                    col = 1u64
+                    line_start = i
+                } else if c == 13u8 {
+                    i = i + 1u64
+                } else {
+                    let step = utf8_char_step(src, i, n)
+                    i = i + step
+                    col = col + 1u64
+                }
+            }
+            tokens.push(LexToken {
+                kind: LexKind.StrLit,
+                start: tok_start,
+                end: i,
+                line: tok_line,
+                col: tok_col,
+                line_idx: tok_line_idx,
+                brace_depth: brace_depth,
+                paren_depth: paren_depth,
+                bracket_depth: bracket_depth,
+            })
+            continue
+        }
+
+        // Raw string r"...", r#"..."#, r##"..."## or br"...", br#"..."#
+        let raw_hash_opt: Option<(u64, u64)> = if b == 114u8 {
+            match probe_raw_string_hashes(src, i + 1u64, n) {
+                .Some(h) => .Some((1u64, h)),
+                .None => .None,
+            }
+        } else if b == 98u8 && i + 1u64 < n && src.byte(i + 1u64) == 114u8 {
+            match probe_raw_string_hashes(src, i + 2u64, n) {
+                .Some(h) => .Some((2u64, h)),
+                .None => .None,
+            }
+        } else {
+            .None
+        }
+        match raw_hash_opt {
+            .Some((prefix_len, hashes)) => {
+                let tok_start = i
+                let tok_line = line
+                let tok_col = col
+                let tok_line_idx = line_idx_u32
+                let open_advance = prefix_len + hashes + 1u64
+                i = i + open_advance
+                col = col + open_advance
+                while i < n {
+                    let c = src.byte(i)
+                    if c == 34u8 {
+                        let matched = true
+                        if i + 1u64 + hashes <= n {
+                            for hi in 0u64..hashes {
+                                if src.byte(i + 1u64 + hi) != 35u8 {
+                                    matched = false
+                                    break
+                                }
+                            }
+                        } else {
+                            matched = false
+                        }
+                        if matched {
+                            i = i + 1u64 + hashes
+                            col = col + 1u64 + hashes
+                            break
+                        }
+                        i = i + 1u64
+                        col = col + 1u64
+                    } else if c == 10u8 {
+                        push_line(mut lines, line, line_start, i, src)
+                        i = i + 1u64
+                        line = line + 1u64
+                        line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                        col = 1u64
+                        line_start = i
+                    } else if c == 13u8 {
+                        i = i + 1u64
+                    } else {
+                        let step = utf8_char_step(src, i, n)
+                        i = i + step
+                        col = col + 1u64
+                    }
+                }
+                tokens.push(LexToken {
+                    kind: LexKind.StrLit,
+                    start: tok_start,
+                    end: i,
+                    line: tok_line,
+                    col: tok_col,
+                    line_idx: tok_line_idx,
+                    brace_depth: brace_depth,
+                    paren_depth: paren_depth,
+                    bracket_depth: bracket_depth,
+                })
+                continue
+            },
+            .None => {},
+        }
+
+        // Standard string "..." or byte string b"..."
+        if b == 34u8 || (b == 98u8 && i + 1u64 < n && src.byte(i + 1u64) == 34u8) {
+            let tok_start = i
+            let tok_line = line
+            let tok_col = col
+            let tok_line_idx = line_idx_u32
+            let adv: u64 = if b == 98u8 { 2u64 } else { 1u64 }
+            i = i + adv
+            col = col + adv
+            while i < n {
+                // Fast ASCII run inside string literal
+                let ascii_start = i
+                while i < n {
+                    let ac = src.byte(i)
+                    if ac >= 32u8 && ac < 128u8 && ac != 34u8 && ac != 92u8 {
+                        i = i + 1u64
+                    } else {
+                        break
+                    }
+                }
+                col = col + (i - ascii_start)
+                if i >= n {
+                    break
+                }
+                let c = src.byte(i)
+                if c == 34u8 {
+                    i = i + 1u64
+                    col = col + 1u64
+                    break
+                } else if c == 92u8 && i + 1u64 < n {
+                    let next_b = src.byte(i + 1u64)
+                    if next_b == 10u8 {
+                        push_line(mut lines, line, line_start, i + 1u64, src)
+                        i = i + 2u64
+                        line = line + 1u64
+                        line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                        col = 1u64
+                        line_start = i
+                    } else {
+                        i = i + 1u64
+                        col = col + 1u64
+                        let step = utf8_char_step(src, i, n)
+                        i = i + step
+                        col = col + 1u64
+                    }
+                } else if c == 10u8 {
+                    push_line(mut lines, line, line_start, i, src)
+                    i = i + 1u64
+                    line = line + 1u64
+                    line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                    col = 1u64
+                    line_start = i
+                } else if c == 13u8 {
+                    i = i + 1u64
+                } else {
+                    let step = utf8_char_step(src, i, n)
+                    i = i + step
+                    col = col + 1u64
+                }
+            }
+            tokens.push(LexToken {
+                kind: LexKind.StrLit,
+                start: tok_start,
+                end: i,
+                line: tok_line,
+                col: tok_col,
+                line_idx: tok_line_idx,
+                brace_depth: brace_depth,
+                paren_depth: paren_depth,
+                bracket_depth: bracket_depth,
+            })
+            continue
+        }
+
+        // Char literal '...' or byte char b'...'
+        if b == 39u8 || (b == 98u8 && i + 1u64 < n && src.byte(i + 1u64) == 39u8) {
+            let qpos = if b == 98u8 { i + 1u64 } else { i }
+            match probe_char_lit_end(src, qpos, n) {
+                .Some(end_pos) => {
+                    let tok_start = i
+                    let tok_line = line
+                    let tok_col = col
+                    let tok_line_idx = line_idx_u32
+                    while i < end_pos {
+                        let step = utf8_char_step(src, i, end_pos)
+                        i = i + step
+                        col = col + 1u64
+                    }
+                    tokens.push(LexToken {
+                        kind: LexKind.CharLit,
+                        start: tok_start,
+                        end: end_pos,
+                        line: tok_line,
+                        col: tok_col,
+                        line_idx: tok_line_idx,
+                        brace_depth: brace_depth,
+                        paren_depth: paren_depth,
+                        bracket_depth: bracket_depth,
+                    })
+                    continue
+                },
+                .None => {},
+            }
+        }
+
+        // Raw identifier r#ident
+        if b == 114u8 && i + 2u64 < n && src.byte(i + 1u64) == 35u8 && is_ident_start(src.byte(i + 2u64)) {
+            let tok_start = i
+            let tok_line = line
+            let tok_col = col
+            let tok_line_idx = line_idx_u32
+            i = i + 3u64
+            while i < n && is_ident_continue(src.byte(i)) {
+                i = i + 1u64
+            }
+            col = col + (i - tok_start)
+            tokens.push(LexToken {
+                kind: LexKind.Ident,
+                start: tok_start,
+                end: i,
+                line: tok_line,
+                col: tok_col,
+                line_idx: tok_line_idx,
+                brace_depth: brace_depth,
+                paren_depth: paren_depth,
+                bracket_depth: bracket_depth,
+            })
+            continue
+        }
+
+        // Identifier
+        if is_ident_start(b) {
+            let tok_start = i
+            let tok_line = line
+            let tok_col = col
+            let tok_line_idx = line_idx_u32
+            i = i + 1u64
+            while i < n && is_ident_continue(src.byte(i)) {
+                i = i + 1u64
+            }
+            col = col + (i - tok_start)
+            tokens.push(LexToken {
+                kind: LexKind.Ident,
+                start: tok_start,
+                end: i,
+                line: tok_line,
+                col: tok_col,
+                line_idx: tok_line_idx,
+                brace_depth: brace_depth,
+                paren_depth: paren_depth,
+                bracket_depth: bracket_depth,
+            })
+            continue
+        }
+
+        // Numeric literal
+        if is_ascii_digit(b) {
+            let tok_start = i
+            let tok_line = line
+            let tok_col = col
+            let tok_line_idx = line_idx_u32
+            i = i + 1u64
+            while i < n {
+                let c = src.byte(i)
+                if is_ident_continue(c) {
+                    i = i + 1u64
+                } else if c == 46u8 && i + 1u64 < n && is_ascii_digit(src.byte(i + 1u64)) {
+                    i = i + 1u64
+                } else if (c == 43u8 || c == 45u8) && i > tok_start && (src.byte(i - 1u64) == 101u8 || src.byte(i - 1u64) == 69u8) {
+                    i = i + 1u64
+                } else {
+                    break
+                }
+            }
+            col = col + (i - tok_start)
+            tokens.push(LexToken {
+                kind: LexKind.Number,
+                start: tok_start,
+                end: i,
+                line: tok_line,
+                col: tok_col,
+                line_idx: tok_line_idx,
+                brace_depth: brace_depth,
+                paren_depth: paren_depth,
+                bracket_depth: bracket_depth,
+            })
+            continue
+        }
+
+        // Punctuation and multi-character operators
+        let tok_start = i
+        let tok_line = line
+        let tok_col = col
+        let tok_line_idx = line_idx_u32
+        let kind = LexKind.Other
+        let width: u64 = 1u64
+        let tok_bd = brace_depth
+        let tok_pd = paren_depth
+        let tok_kd = bracket_depth
+
+        if b == 40u8 {
+            kind = LexKind.LParen
+            paren_depth = paren_depth.saturating_add(1u32)
+        } else if b == 41u8 {
+            paren_depth = paren_depth.saturating_sub(1u32)
+            tok_pd = paren_depth
+            kind = LexKind.RParen
+        } else if b == 123u8 {
+            kind = LexKind.LBrace
+            brace_depth = brace_depth.saturating_add(1u32)
+        } else if b == 125u8 {
+            brace_depth = brace_depth.saturating_sub(1u32)
+            tok_bd = brace_depth
+            kind = LexKind.RBrace
+        } else if b == 91u8 {
+            kind = LexKind.LBracket
+            bracket_depth = bracket_depth.saturating_add(1u32)
+        } else if b == 93u8 {
+            bracket_depth = bracket_depth.saturating_sub(1u32)
+            tok_kd = bracket_depth
+            kind = LexKind.RBracket
+        } else if b == 46u8 {
+            if i + 2u64 < n && src.byte(i + 1u64) == 46u8 && src.byte(i + 2u64) == 61u8 {
+                kind = LexKind.DotDotEq
+                width = 3u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 46u8 {
+                kind = LexKind.DotDot
+                width = 2u64
+            } else {
+                kind = LexKind.Dot
+            }
+        } else if b == 44u8 {
+            kind = LexKind.Comma
+        } else if b == 58u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 58u8 {
+                kind = LexKind.ColonColon
+                width = 2u64
+            } else {
+                kind = LexKind.Colon
+            }
+        } else if b == 59u8 {
+            kind = LexKind.Semi
+        } else if b == 64u8 {
+            kind = LexKind.At
+        } else if b == 63u8 {
+            kind = LexKind.Question
+        } else if b == 35u8 {
+            kind = LexKind.Hash
+        } else if b == 36u8 {
+            kind = LexKind.Dollar
+        } else if b == 126u8 {
+            kind = LexKind.Tilde
+        } else if b == 42u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 42u8 {
+                kind = LexKind.StarStar
+                width = 2u64
+            } else {
+                kind = LexKind.Star
+            }
+        } else if b == 61u8 {
+            if i + 2u64 < n && src.byte(i + 1u64) == 61u8 && src.byte(i + 2u64) == 61u8 {
+                kind = LexKind.EqEqEq
+                width = 3u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                kind = LexKind.EqEq
+                width = 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
+                kind = LexKind.FatArrow
+                width = 2u64
+            } else {
+                kind = LexKind.Eq
+            }
+        } else if b == 33u8 {
+            if i + 2u64 < n && src.byte(i + 1u64) == 61u8 && src.byte(i + 2u64) == 61u8 {
+                kind = LexKind.BangEqEq
+                width = 3u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                kind = LexKind.BangEq
+                width = 2u64
+            } else {
+                kind = LexKind.Bang
+            }
+        } else if b == 43u8 {
+            kind = LexKind.Plus
+        } else if b == 45u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
+                kind = LexKind.Arrow
+                width = 2u64
+            } else {
+                kind = LexKind.Minus
+            }
+        } else if b == 47u8 {
+            kind = LexKind.Slash
+        } else if b == 37u8 {
+            kind = LexKind.Percent
+        } else if b == 60u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                kind = LexKind.Le
+                width = 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 60u8 {
+                kind = LexKind.Shl
+                width = 2u64
+            } else {
+                kind = LexKind.Lt
+            }
+        } else if b == 62u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+                kind = LexKind.Ge
+                width = 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
+                kind = LexKind.Shr
+                width = 2u64
+            } else {
+                kind = LexKind.Gt
+            }
+        } else if b == 38u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 38u8 {
+                kind = LexKind.AmpAmp
+                width = 2u64
+            } else {
+                kind = LexKind.Amp
+            }
+        } else if b == 124u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 124u8 {
+                kind = LexKind.PipePipe
+                width = 2u64
+            } else {
+                kind = LexKind.Pipe
+            }
+        } else if b == 94u8 {
+            kind = LexKind.Caret
+        } else {
+            width = utf8_char_step(src, i, n)
+        }
+
+        i = i + width
+        let col_step: u64 = if b < 128u8 { width } else { 1u64 }
+        col = col + col_step
+        tokens.push(LexToken {
+            kind: kind,
+            start: tok_start,
+            end: i,
+            line: tok_line,
+            col: tok_col,
+            line_idx: tok_line_idx,
+            brace_depth: tok_bd,
+            paren_depth: tok_pd,
+            bracket_depth: tok_kd,
+        })
+    }
+
+    let final_end = if n > line_start && src.byte(n - 1u64) == 13u8 {
+        n - 1u64
+    } else {
+        n
+    }
+    lines.push(LineInfo {
+        line: line,
+        start: line_start,
+        end: final_end,
+    })
+
+    LexerResult {
+        tokens: move tokens,
+        lines: move lines,
+        block_comments: move block_comments,
+    }
+}
