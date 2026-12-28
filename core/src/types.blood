@@ -150,11 +150,26 @@ pub struct ExplainReport {
 }
 
 @derive(Eq, Show)
+pub struct PackageSource {
+    pub file: str,
+    pub source: str,
+}
+
+@derive(Eq, Show)
 pub struct AuditInput {
     pub source: str,
     pub manifest: Option<str>,
     pub target_version: str,
     pub file: str,
+    pub mode: str,
+}
+
+@derive(Eq, Show)
+pub struct AuditPackageInput {
+    pub sources: Vec<PackageSource>,
+    pub manifest: Option<str>,
+    pub target_version: str,
+    pub mode: str,
 }
 
 @derive(Eq, Show)
@@ -180,9 +195,11 @@ pub struct NormalizeInput {
 pub struct SessionRequest {
     pub op: str,
     pub source: Option<str>,
+    pub sources: Option<Vec<PackageSource>>,
     pub manifest: Option<str>,
     pub target_version: Option<str>,
     pub file: Option<str>,
+    pub mode: Option<str>,
     pub text: Option<str>,
     pub raw: Option<str>,
 }

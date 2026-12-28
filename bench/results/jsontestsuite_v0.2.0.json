@@ -1,0 +1,31 @@
+{
+  "benchmark": "nst/JSONTestSuite (test_parsing)",
+  "version": "0.2.0",
+  "total_vectors": 318,
+  "parity_matches": 318,
+  "parity_divergences": [],
+  "surrogate_vectors_rejected_by_blood": 17,
+  "surrogate_vectors_total": 21,
+  "blood_core": {
+    "y_accept": 93,
+    "y_reject": [
+      "y_object_duplicated_key.json",
+      "y_object_duplicated_key_and_value.json"
+    ],
+    "n_reject": 188,
+    "n_accept": [],
+    "i_accept": 10,
+    "i_reject": 25
+  },
+  "mcp_stdio": {
+    "y_accept": 93,
+    "y_reject": [
+      "y_object_duplicated_key.json",
+      "y_object_duplicated_key_and_value.json"
+    ],
+    "n_reject": 188,
+    "n_accept": [],
+    "i_accept": 10,
+    "i_reject": 25
+  }
+}

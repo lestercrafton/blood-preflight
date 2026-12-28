@@ -5,7 +5,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 BLOOD ?= /Users/lestercrafton/.blood/bin/blood
 PYTHON ?= python3
 
-.PHONY: all check lint test test-prop build negative test-mcp agensi-check bench recount clean
+.PHONY: all check lint test test-prop build negative test-mcp agensi-check bench bench-recognized recount clean
 
 all: check lint test test-prop build negative test-mcp agensi-check recount
 
@@ -37,6 +37,11 @@ agensi-check:
 
 bench: build
 	$(PYTHON) -I bench/run_bench.py
+
+bench-recognized: build
+	$(PYTHON) -I bench/bench_jsontestsuite.py
+	$(PYTHON) -I bench/bench_wild_blood.py
+	$(PYTHON) -I bench/bench_issues_and_compiler.py
 
 recount:
 	$(PYTHON) -I bench/recount.py

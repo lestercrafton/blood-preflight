@@ -850,83 +850,18 @@ priv fn is_dep_declared(all_deps: Vec<str>, pkg: str, member: str) -> bool {
     str_vec_contains(all_deps, dotted)
 }
 
-pub fn scan_caps_and_deps(
+priv fn scan_file_caps_and_deps(
     source: str,
     lex: LexerResult,
-    manifest: Option<str>,
     file_name: str,
+    pkg_name_root: str,
+    all_declared_deps: Vec<str>,
+    mut cap_uses: Vec<CapUse>,
+    mut unlisted_seen: Vec<str>,
     mut findings: Vec<Finding>,
-) -> CapsAuditSummary {
-    let manifest_text = match manifest {
-        .Some(m) => m,
-        .None => return empty_caps_summary(),
-    }
-
-    let pm = parse_package_manifest(manifest_text)
-    if !pm.valid {
-        findings.push(make_finding(
-            "CAPS_MANIFEST_INVALID",
-            Stage.Caps,
-            "error",
-            "package.blood",
-            pm.error_line,
-            pm.error_col,
-            pm.error_snippet,
-            pm.error_msg,
-            "Provide a valid Package { name: \"...\", caps: [...] } manifest in package.blood.",
-        ))
-        let s = empty_caps_summary()
-        s.manifest_present = true
-        return s
-    }
-
-    let declared_caps_list: Vec<str> = Vec.new()
-    for ci in 0u64..pm.declared_caps.len() {
-        push_unique_str(mut declared_caps_list, pm.declared_caps[ci].cap)
-    }
-
-    let all_declared_deps: Vec<str> = Vec.new()
-    for di in 0u64..pm.deps.len() {
-        push_unique_str(mut all_declared_deps, pm.deps[di].name)
-    }
-    for tdi in 0u64..pm.test_deps.len() {
-        let td = pm.test_deps[tdi]
-        if dep_entries_contain(pm.deps, td.name) {
-            findings.push(make_finding(
-                "DEPS_DUPLICATE",
-                Stage.Caps,
-                "error",
-                "package.blood",
-                td.line,
-                td.col,
-                td.snippet,
-                "Dependency '${td.name}' appears in both 'deps' and 'test_deps'.",
-                "Remove '${td.name}' from 'test_deps' (regular 'deps' are already available to tests).",
-            ))
-        }
-        push_unique_str(mut all_declared_deps, td.name)
-    }
-
-    if !pm.caps_declared_explicit {
-        findings.push(make_finding(
-            "CAPS_OMITTED",
-            Stage.Caps,
-            "warning",
-            "package.blood",
-            1u64,
-            1u64,
-            truncate_snippet(manifest_text),
-            "Package '${pm.pkg_name}' omits explicit 'caps: [...]' declaration (unrestricted capability authority).",
-            "Add an explicit 'caps: [...]' list (or 'caps: []' for pure packages) in package.blood.",
-        ))
-    }
-
+) {
     let ns_root = extract_namespace_root(source, lex)
-    let pkg_name_root = pkg_root_name(pm.pkg_name)
-
-    let cap_uses: Vec<CapUse> = Vec.with_capacity(8u64)
     let bindings: Vec<LocalBinding> = Vec.with_capacity(8u64)
-    let unlisted_seen: Vec<str> = Vec.new()
 
     let tokens = lex.tokens
     let n = tokens.len()
@@ -1292,8 +1227,16 @@ pub fn scan_caps_and_deps(
 
         i = i + 1u64
     }
+}
 
-    // Summarize used, missing, and unused capabilities
+priv fn finalize_caps_summary(
+    pm: ParsedManifest,
+    move declared_caps_list: Vec<str>,
+    move all_declared_deps: Vec<str>,
+    cap_uses: Vec<CapUse>,
+    move unlisted_seen: Vec<str>,
+    mut findings: Vec<Finding>,
+) -> CapsAuditSummary {
     let used_caps: Vec<str> = Vec.new()
     let missing_caps: Vec<str> = Vec.new()
     let unused_caps: Vec<str> = Vec.new()
@@ -1310,7 +1253,7 @@ pub fn scan_caps_and_deps(
                     "CAPS_UNDECLARED",
                     Stage.Caps,
                     "error",
-                    file_name,
+                    "package.blood",
                     cu.line,
                     cu.col,
                     cu.snippet,
@@ -1351,4 +1294,194 @@ pub fn scan_caps_and_deps(
         declared_deps: move all_declared_deps,
         unlisted_deps: move unlisted_seen,
     }
+}
+
+pub fn scan_caps_and_deps(
+    source: str,
+    lex: LexerResult,
+    manifest: Option<str>,
+    file_name: str,
+    mut findings: Vec<Finding>,
+) -> CapsAuditSummary {
+    let manifest_text = match manifest {
+        .Some(m) => m,
+        .None => return empty_caps_summary(),
+    }
+
+    let pm = parse_package_manifest(manifest_text)
+    if !pm.valid {
+        findings.push(make_finding(
+            "CAPS_MANIFEST_INVALID",
+            Stage.Caps,
+            "error",
+            "package.blood",
+            pm.error_line,
+            pm.error_col,
+            pm.error_snippet,
+            pm.error_msg,
+            "Provide a valid Package { name: \"...\", caps: [...] } manifest in package.blood.",
+        ))
+        let s = empty_caps_summary()
+        s.manifest_present = true
+        return s
+    }
+
+    let declared_caps_list: Vec<str> = Vec.new()
+    for ci in 0u64..pm.declared_caps.len() {
+        push_unique_str(mut declared_caps_list, pm.declared_caps[ci].cap)
+    }
+
+    let all_declared_deps: Vec<str> = Vec.new()
+    for di in 0u64..pm.deps.len() {
+        push_unique_str(mut all_declared_deps, pm.deps[di].name)
+    }
+    for tdi in 0u64..pm.test_deps.len() {
+        let td = pm.test_deps[tdi]
+        if dep_entries_contain(pm.deps, td.name) {
+            findings.push(make_finding(
+                "DEPS_DUPLICATE",
+                Stage.Caps,
+                "error",
+                "package.blood",
+                td.line,
+                td.col,
+                td.snippet,
+                "Dependency '${td.name}' appears in both 'deps' and 'test_deps'.",
+                "Remove '${td.name}' from 'test_deps' (regular 'deps' are already available to tests).",
+            ))
+        }
+        push_unique_str(mut all_declared_deps, td.name)
+    }
+
+    if !pm.caps_declared_explicit {
+        findings.push(make_finding(
+            "CAPS_OMITTED",
+            Stage.Caps,
+            "warning",
+            "package.blood",
+            1u64,
+            1u64,
+            truncate_snippet(manifest_text),
+            "Package '${pm.pkg_name}' omits explicit 'caps: [...]' declaration (unrestricted capability authority).",
+            "Add an explicit 'caps: [...]' list (or 'caps: []' for pure packages) in package.blood.",
+        ))
+    }
+
+    let pkg_name_root = pkg_root_name(pm.pkg_name)
+    let cap_uses: Vec<CapUse> = Vec.with_capacity(8u64)
+    let unlisted_seen: Vec<str> = Vec.new()
+    scan_file_caps_and_deps(
+        source,
+        lex,
+        file_name,
+        pkg_name_root,
+        all_declared_deps,
+        mut cap_uses,
+        mut unlisted_seen,
+        mut findings,
+    )
+    finalize_caps_summary(
+        pm,
+        move declared_caps_list,
+        move all_declared_deps,
+        cap_uses,
+        move unlisted_seen,
+        mut findings,
+    )
+}
+
+pub fn scan_package_caps_and_deps(
+    sources: Vec<PackageSource>,
+    lexes: Vec<LexerResult>,
+    manifest: Option<str>,
+    mut findings: Vec<Finding>,
+) -> CapsAuditSummary {
+    let manifest_text = match manifest {
+        .Some(m) => m,
+        .None => return empty_caps_summary(),
+    }
+
+    let pm = parse_package_manifest(manifest_text)
+    if !pm.valid {
+        findings.push(make_finding(
+            "CAPS_MANIFEST_INVALID",
+            Stage.Caps,
+            "error",
+            "package.blood",
+            pm.error_line,
+            pm.error_col,
+            pm.error_snippet,
+            pm.error_msg,
+            "Provide a valid Package { name: \"...\", caps: [...] } manifest in package.blood.",
+        ))
+        let s = empty_caps_summary()
+        s.manifest_present = true
+        return s
+    }
+
+    let declared_caps_list: Vec<str> = Vec.new()
+    for ci in 0u64..pm.declared_caps.len() {
+        push_unique_str(mut declared_caps_list, pm.declared_caps[ci].cap)
+    }
+
+    let all_declared_deps: Vec<str> = Vec.new()
+    for di in 0u64..pm.deps.len() {
+        push_unique_str(mut all_declared_deps, pm.deps[di].name)
+    }
+    for tdi in 0u64..pm.test_deps.len() {
+        let td = pm.test_deps[tdi]
+        if dep_entries_contain(pm.deps, td.name) {
+            findings.push(make_finding(
+                "DEPS_DUPLICATE",
+                Stage.Caps,
+                "error",
+                "package.blood",
+                td.line,
+                td.col,
+                td.snippet,
+                "Dependency '${td.name}' appears in both 'deps' and 'test_deps'.",
+                "Remove '${td.name}' from 'test_deps' (regular 'deps' are already available to tests).",
+            ))
+        }
+        push_unique_str(mut all_declared_deps, td.name)
+    }
+
+    if !pm.caps_declared_explicit {
+        findings.push(make_finding(
+            "CAPS_OMITTED",
+            Stage.Caps,
+            "warning",
+            "package.blood",
+            1u64,
+            1u64,
+            truncate_snippet(manifest_text),
+            "Package '${pm.pkg_name}' omits explicit 'caps: [...]' declaration (unrestricted capability authority).",
+            "Add an explicit 'caps: [...]' list (or 'caps: []' for pure packages) in package.blood.",
+        ))
+    }
+
+    let pkg_name_root = pkg_root_name(pm.pkg_name)
+    let cap_uses: Vec<CapUse> = Vec.with_capacity(16u64)
+    let unlisted_seen: Vec<str> = Vec.new()
+    let ns_count = sources.len()
+    for fi in 0u64..ns_count {
+        scan_file_caps_and_deps(
+            sources[fi].source,
+            lexes[fi],
+            sources[fi].file,
+            pkg_name_root,
+            all_declared_deps,
+            mut cap_uses,
+            mut unlisted_seen,
+            mut findings,
+        )
+    }
+    finalize_caps_summary(
+        pm,
+        move declared_caps_list,
+        move all_declared_deps,
+        cap_uses,
+        move unlisted_seen,
+        mut findings,
+    )
 }

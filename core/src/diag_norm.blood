@@ -1701,6 +1701,7 @@ priv fn parse_json_diagnostics(
     mut snippets: Vec<str>,
     mut ansi_buf: std.bytes.Bytes,
 ) -> str fails { PreflightError } {
+    validate_all_json_surrogates(slice)?
     let cur = std.json.Cursor.new(slice)
     let pk = try {
         cur.kind()?

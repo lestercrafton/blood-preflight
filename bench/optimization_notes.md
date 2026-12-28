@@ -94,3 +94,15 @@ After Optimization Pass 2 (Final), all checks, lints, unit/property tests, and c
   - `blood_session`: `1050 TP, 0 FP, 0 FN, 450 TN` — **100.00% Precision, 100.00% Recall, 100.00% F1, 0.00% FP Rate**
   - `blood_oneshot`: `1050 TP, 0 FP, 0 FN, 450 TN` — **100.00% Precision, 100.00% Recall, 100.00% F1, 0.00% FP Rate**
   - Diagnostic size reduction across 50 `normalize` logs: `48,128 -> 22,695` bytes (**52.84% reduction**), `1,359 -> 969` WS tokens (**28.70% reduction**), `12,052 -> 5,690` BPE-approx tokens (**52.79% reduction**).
+
+---
+
+## 5. `v0.2.0` Addendum: RFC 7493 Surrogate Fast-Path & Wild-Corpus Throughput
+
+- **Zero-alloc UTF-16 surrogate validation (`core/src/json_guard.blood`)**: Added `validate_all_json_surrogates` with a SIMD `std.bytes.find_byte(src, 0u64, n, 92u8)` fast-path so JSON payloads without backslashes return immediately with zero heap allocations, achieving **318/318** cross-layer parity with `mcp_stdio.py` on Nicolas Seriot's `nst/JSONTestSuite` (`188/188` `n_*` rejected, `17/21` surrogate vectors rejected including all 10 lone/inverted `i_*` vectors).
+- **Wild-corpus throughput (`bench/bench_wild_blood.py`)**: Across **3,565** real `.blood` files (**112.16 MiB**) from `anomalyco/blood@v0.0.25`:
+  - `mode="compiler"`: `2.1313 s` (**`1,672.7 files/s`**, **`52.6 MiB/s`**), `3,493/3,565` (`97.98%`) clean, `0` errors.
+  - `mode="strict"`: `3.2991 s` (**`1,080.6 files/s`**, **`34.0 MiB/s`**), `2,908/3,565` (`81.57%`) clean, `0` errors.
+- **500-fixture head-to-head recount (`bench/recount.py`, `v0.2.0`)**:
+  - `blood_session`: `19.10 ms` wall (**`26,174.1 items/s`**, **`p50 = 0.0156 ms`**, `p95 = 0.1000 ms`) — **4.59×** `node_session` (`5,696.7 items/s`) and **17.40×** `python_session` (`1,504.0 items/s`).
+  - Accuracy unchanged across all 6 runners: `1,050 TP, 0 FP, 0 FN, 450 TN` (**`100.00%` P/R/F1, `0.00%` FP**).

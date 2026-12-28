@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 SERVER_NAME = "blood-preflight"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 MAX_LINE_BYTES = 1_048_576
 MAX_BACKEND_LINE_BYTES = 4_194_304
 MAX_JSON_DEPTH = 128
@@ -33,14 +33,23 @@ DEFAULT_PROTOCOL_VERSION = "2025-11-25"
 
 _PATH_LIKE_RE = re.compile(r"(?:[A-Za-z]:)?(?:[/\\][^/\s\"']+){2,}")
 
+READ_ONLY_ANNOTATIONS: dict[str, bool] = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "preflight_audit",
         "description": (
-            "Run full Blood preflight audit on inline Blood source (and optional package.blood "
-            "manifest): 18 cross-language habit traps, 9 0.0.21->0.0.25 compat checks, and "
-            "caps:/deps verification."
+            "Fast offline pre-compiler gate for inline Blood source (and optional package.blood "
+            "manifest). Catches 28 cross-language habit traps (9/9 #5817 + #7804 + retired .copy()), "
+            "9 0.0.21->0.0.25 compat breaks, and caps:/deps mismatches before calling blood check. "
+            "Set mode='compiler' to skip style-only checks (';', pub/priv)."
         ),
+        "annotations": READ_ONLY_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -62,15 +71,113 @@ TOOLS: list[dict[str, Any]] = [
                     "type": ["string", "null"],
                     "description": "Optional virtual label for findings (never read from disk).",
                 },
+                "mode": {
+                    "type": ["string", "null"],
+                    "enum": ["strict", "compiler", None],
+                    "description": "Optional mode: 'strict' (default) or 'compiler' (suppresses TRAP_SEMICOLON_STMT & TRAP_MISSING_VISIBILITY).",
+                },
+            },
+        },
+    },
+    {
+        "name": "preflight_audit_package",
+        "description": (
+            "Multi-file Blood package audit over inline {file, source} entries and a shared "
+            "package.blood manifest. Unions capability usage across all files before flagging "
+            "CAPS_OVERBROAD_UNUSED, eliminating single-file false positives on least-privilege gates."
+        ),
+        "annotations": READ_ONLY_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["sources"],
+            "properties": {
+                "sources": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Inline package source files (cumulative UTF-8 size <= 1 MiB).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["file", "source"],
+                        "properties": {
+                            "file": {"type": "string", "description": "Virtual file label."},
+                            "source": {"type": "string", "description": "Inline Blood source text."},
+                        },
+                    },
+                },
+                "manifest": {
+                    "type": ["string", "null"],
+                    "description": "Optional inline package.blood manifest text.",
+                },
+                "target_version": {
+                    "type": ["string", "null"],
+                    "description": "Optional target Blood version (defaults to '0.0.25').",
+                },
+                "mode": {
+                    "type": ["string", "null"],
+                    "enum": ["strict", "compiler", None],
+                    "description": "Optional mode: 'strict' (default) or 'compiler'.",
+                },
+            },
+        },
+    },
+    {
+        "name": "preflight_sarif",
+        "description": (
+            "Audit inline Blood source (single `source` or multi-file `sources`) and emit "
+            "OASIS SARIF 2.1.0 JSON for GitHub Code Scanning, VS Code SARIF Viewer, and CI gates."
+        ),
+        "annotations": READ_ONLY_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "source": {
+                    "type": ["string", "null"],
+                    "description": "Inline single Blood source text (provide source or sources).",
+                },
+                "sources": {
+                    "type": ["array", "null"],
+                    "minItems": 1,
+                    "description": "Inline multi-file package source list (provide source or sources).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["file", "source"],
+                        "properties": {
+                            "file": {"type": "string", "description": "Virtual file label."},
+                            "source": {"type": "string", "description": "Inline Blood source text."},
+                        },
+                    },
+                },
+                "manifest": {
+                    "type": ["string", "null"],
+                    "description": "Optional inline package.blood manifest text.",
+                },
+                "target_version": {
+                    "type": ["string", "null"],
+                    "description": "Optional target Blood version (defaults to '0.0.25').",
+                },
+                "file": {
+                    "type": ["string", "null"],
+                    "description": "Optional virtual file label (single-source mode).",
+                },
+                "mode": {
+                    "type": ["string", "null"],
+                    "enum": ["strict", "compiler", None],
+                    "description": "Optional mode: 'strict' (default) or 'compiler'.",
+                },
             },
         },
     },
     {
         "name": "preflight_explain",
         "description": (
-            "Normalize raw ANSI or JSON Blood compiler diagnostics and attach concrete Blood fix "
-            "hints and cross-language trap_rule annotations (optionally enriched with inline source)."
+            "Compress and explain raw ANSI or JSON Blood compiler diagnostics with concrete Blood "
+            "fix hints and cross-language trap_rule annotations (optionally enriched with inline source)."
         ),
+        "annotations": READ_ONLY_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -93,6 +200,7 @@ TOOLS: list[dict[str, Any]] = [
             "Check inline Blood source and optional package.blood manifest for 0.0.21 -> 0.0.25 "
             "breaking changes (toolchain pin, #4872 loops, removed APIs, lint JSON v0/v1)."
         ),
+        "annotations": READ_ONLY_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -120,9 +228,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "preflight_normalize",
         "description": (
-            "Normalize raw ANSI blood check/lint/test text or blood --json check / blood lint "
-            "--json (v0 & v1) / blood test --json output into compact blood-preflight/v1 JSON."
+            "Strip ANSI escapes and telemetry from blood check/lint/test output (v0 & v1 JSON) "
+            "into compact blood-preflight/v1 JSON to cut agent context tokens by ~50%+."
         ),
+        "annotations": READ_ONLY_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -471,8 +580,129 @@ def _optional_str_arg(arguments: dict[str, Any], key: str) -> tuple[bool, str | 
     return True, val, ""
 
 
+def _validate_sources_arg(sources: Any) -> tuple[bool, list[dict[str, str]] | None, str]:
+    if type(sources) is not list or len(sources) == 0:
+        return False, None, "Argument 'sources' must be a non-empty array of {file, source}."
+    total_bytes = 0
+    cleaned: list[dict[str, str]] = []
+    for entry in sources:
+        if type(entry) is not dict:
+            return False, None, "Each item in 'sources' must be an object."
+        if set(entry.keys()) != {"file", "source"}:
+            return False, None, "Each item in 'sources' must contain exactly 'file' and 'source'."
+        f_val = entry["file"]
+        s_val = entry["source"]
+        if type(f_val) is not str or type(s_val) is not str:
+            return False, None, "Fields 'file' and 'source' in 'sources' must be strings."
+        total_bytes += len(s_val.encode("utf-8"))
+        if total_bytes > MAX_LINE_BYTES:
+            return False, None, "Cumulative 'sources' size exceeds 1 MiB limit."
+        cleaned.append({"file": f_val, "source": s_val})
+    return True, cleaned, ""
+
+
+def _validate_mode_arg(arguments: dict[str, Any]) -> tuple[bool, str | None, str]:
+    ok, val, err = _optional_str_arg(arguments, "mode")
+    if not ok:
+        return False, None, err
+    if val is None or val == "":
+        return True, None, ""
+    if val not in ("strict", "compiler"):
+        return False, None, "Argument 'mode' must be 'strict' or 'compiler'."
+    return True, val, ""
+
+
 def _build_session_payload(tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
-    if tool_name in ("preflight_audit", "preflight_compat"):
+    if tool_name == "preflight_audit":
+        allowed = {"source", "manifest", "target_version", "file", "mode"}
+        unknown = sorted(set(arguments.keys()) - allowed)
+        if unknown:
+            return None, "Unexpected argument(s) for preflight_audit."
+        source = arguments.get("source")
+        if type(source) is not str:
+            return None, "Required argument 'source' must be a string."
+        if len(source.encode("utf-8")) > MAX_LINE_BYTES:
+            return None, "Argument 'source' exceeds 1 MiB limit."
+        payload: dict[str, Any] = {"op": "audit", "source": source}
+        for opt_key in ("manifest", "target_version", "file"):
+            ok, val, err = _optional_str_arg(arguments, opt_key)
+            if not ok:
+                return None, err
+            if val is not None:
+                if len(val.encode("utf-8")) > MAX_LINE_BYTES:
+                    return None, f"Argument '{opt_key}' exceeds 1 MiB limit."
+                payload[opt_key] = val
+        ok_m, m_val, m_err = _validate_mode_arg(arguments)
+        if not ok_m:
+            return None, m_err
+        if m_val is not None:
+            payload["mode"] = m_val
+        return payload, ""
+
+    if tool_name == "preflight_audit_package":
+        allowed = {"sources", "manifest", "target_version", "mode"}
+        unknown = sorted(set(arguments.keys()) - allowed)
+        if unknown:
+            return None, "Unexpected argument(s) for preflight_audit_package."
+        ok_s, srcs, s_err = _validate_sources_arg(arguments.get("sources"))
+        if not ok_s or srcs is None:
+            return None, s_err
+        payload = {"op": "audit_package", "sources": srcs}
+        for opt_key in ("manifest", "target_version"):
+            ok, val, err = _optional_str_arg(arguments, opt_key)
+            if not ok:
+                return None, err
+            if val is not None:
+                if len(val.encode("utf-8")) > MAX_LINE_BYTES:
+                    return None, f"Argument '{opt_key}' exceeds 1 MiB limit."
+                payload[opt_key] = val
+        ok_m, m_val, m_err = _validate_mode_arg(arguments)
+        if not ok_m:
+            return None, m_err
+        if m_val is not None:
+            payload["mode"] = m_val
+        return payload, ""
+
+    if tool_name == "preflight_sarif":
+        allowed = {"source", "sources", "manifest", "target_version", "file", "mode"}
+        unknown = sorted(set(arguments.keys()) - allowed)
+        if unknown:
+            return None, "Unexpected argument(s) for preflight_sarif."
+        has_source = arguments.get("source") is not None
+        has_sources = arguments.get("sources") is not None
+        if not has_source and not has_sources:
+            return None, "preflight_sarif requires either 'source' or 'sources'."
+        if has_source and has_sources:
+            return None, "preflight_sarif accepts either 'source' or 'sources', not both."
+        payload = {"op": "sarif"}
+        if has_sources:
+            ok_s, srcs, s_err = _validate_sources_arg(arguments.get("sources"))
+            if not ok_s or srcs is None:
+                return None, s_err
+            payload["sources"] = srcs
+        else:
+            src = arguments.get("source")
+            if type(src) is not str:
+                return None, "Argument 'source' must be a string."
+            if len(src.encode("utf-8")) > MAX_LINE_BYTES:
+                return None, "Argument 'source' exceeds 1 MiB limit."
+            payload["source"] = src
+        for opt_key in ("manifest", "target_version", "file"):
+            ok, val, err = _optional_str_arg(arguments, opt_key)
+            if not ok:
+                return None, err
+            if val is not None:
+                if len(val.encode("utf-8")) > MAX_LINE_BYTES:
+                    return None, f"Argument '{opt_key}' exceeds 1 MiB limit."
+                payload[opt_key] = val
+        ok_m, m_val, m_err = _validate_mode_arg(arguments)
+        if not ok_m:
+            return None, m_err
+        if m_val is not None:
+            payload["mode"] = m_val
+        return payload, ""
+
+    if tool_name == "preflight_compat":
         allowed = {"source", "manifest", "target_version", "file"}
         unknown = sorted(set(arguments.keys()) - allowed)
         if unknown:
@@ -482,8 +712,7 @@ def _build_session_payload(tool_name: str, arguments: dict[str, Any]) -> tuple[d
             return None, "Required argument 'source' must be a string."
         if len(source.encode("utf-8")) > MAX_LINE_BYTES:
             return None, "Argument 'source' exceeds 1 MiB limit."
-        op = "audit" if tool_name == "preflight_audit" else "compat"
-        payload: dict[str, Any] = {"op": op, "source": source}
+        payload = {"op": "compat", "source": source}
         for opt_key in ("manifest", "target_version", "file"):
             ok, val, err = _optional_str_arg(arguments, opt_key)
             if not ok:

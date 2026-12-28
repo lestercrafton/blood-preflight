@@ -9,7 +9,7 @@ import re
 import sys
 from typing import Any
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SCHEMA_VERSION = "blood-preflight/v1"
 DEFAULT_TARGET_VERSION = "0.0.25"
 MAX_INPUT_BYTES = 1_048_576
@@ -90,6 +90,21 @@ def _check_json_depth(root: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
                     stack.append((val, nxt))
 
 
+def _assert_no_lone_surrogates(value: Any) -> None:
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("Lone UTF-16 surrogate rejected.") from exc
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _assert_no_lone_surrogates(k)
+            _assert_no_lone_surrogates(v)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_no_lone_surrogates(item)
+
+
 def parse_strict_json(raw: str) -> Any:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Empty JSON input.")
@@ -101,6 +116,7 @@ def parse_strict_json(raw: str) -> Any:
         parse_constant=_reject_constant,
     )
     _check_json_depth(parsed, MAX_JSON_DEPTH)
+    _assert_no_lone_surrogates(parsed)
     return parsed
 
 
@@ -208,6 +224,58 @@ def mask_strings_and_comments(source: str) -> tuple[str, list[tuple[int, int, st
             col += 1
             while i < n:
                 c = source[i]
+                if c == "$" and i + 1 < n and source[i + 1] == "$":
+                    push_masked("$")
+                    push_masked("$")
+                    i += 2
+                    col += 2
+                    continue
+                if c == "$" and i + 1 < n and source[i + 1] == "{":
+                    push_masked("$")
+                    push_masked("{")
+                    i += 2
+                    col += 2
+                    interp_depth = 1
+                    while i < n and interp_depth > 0:
+                        ic = source[i]
+                        if ic == "{":
+                            interp_depth += 1
+                        elif ic == "}":
+                            interp_depth -= 1
+                        elif ic == '"':
+                            push_masked('"')
+                            i += 1
+                            col += 1
+                            while i < n:
+                                sc = source[i]
+                                if sc == "\\" and i + 1 < n:
+                                    push_masked(sc)
+                                    push_masked(source[i + 1])
+                                    if source[i + 1] == "\n":
+                                        line += 1
+                                        col = 1
+                                    else:
+                                        col += 2
+                                    i += 2
+                                    continue
+                                push_masked(sc)
+                                if sc == "\n":
+                                    line += 1
+                                    col = 1
+                                else:
+                                    col += 1
+                                i += 1
+                                if sc == '"':
+                                    break
+                            continue
+                        push_masked(ic)
+                        if ic == "\n":
+                            line += 1
+                            col = 1
+                        else:
+                            col += 1
+                        i += 1
+                    continue
                 if c == "\\" and i + 1 < n:
                     push_masked(c)
                     i += 1
@@ -242,6 +310,58 @@ def mask_strings_and_comments(source: str) -> tuple[str, list[tuple[int, int, st
             col += 1
             while i < n:
                 c = source[i]
+                if c == "$" and i + 1 < n and source[i + 1] == "$":
+                    push_masked("$")
+                    push_masked("$")
+                    i += 2
+                    col += 2
+                    continue
+                if c == "$" and i + 1 < n and source[i + 1] == "{":
+                    push_masked("$")
+                    push_masked("{")
+                    i += 2
+                    col += 2
+                    interp_depth = 1
+                    while i < n and interp_depth > 0:
+                        ic = source[i]
+                        if ic == "{":
+                            interp_depth += 1
+                        elif ic == "}":
+                            interp_depth -= 1
+                        elif ic == '"':
+                            push_masked('"')
+                            i += 1
+                            col += 1
+                            while i < n:
+                                sc = source[i]
+                                if sc == "\\" and i + 1 < n:
+                                    push_masked(sc)
+                                    push_masked(source[i + 1])
+                                    if source[i + 1] == "\n":
+                                        line += 1
+                                        col = 1
+                                    else:
+                                        col += 2
+                                    i += 2
+                                    continue
+                                push_masked(sc)
+                                if sc == "\n":
+                                    line += 1
+                                    col = 1
+                                else:
+                                    col += 1
+                                i += 1
+                                if sc == '"':
+                                    break
+                            continue
+                        push_masked(ic)
+                        if ic == "\n":
+                            line += 1
+                            col = 1
+                        else:
+                            col += 1
+                        i += 1
+                    continue
                 if c == "\\" and i + 1 < n:
                     push_masked(c)
                     push_masked(source[i + 1])
@@ -329,7 +449,15 @@ def scan_habits(source: str, masked: str, block_comments: list[tuple[int, int, s
             ("TRAP_PRINTLN_MACRO", r"\b(?:println|eprintln|format|vec)!", "Rust '!' macros do not exist in Blood.", "Use std.sys.Stdio, string interpolation \"$x\", or Vec.new()."),
             ("TRAP_STD_COLLECTIONS", r"\bstd(?:\.|::)collections\b", "Blood has no std.collections module.", "Vec/Map/Set are in @prelude; OrderedMap/VecDeque are in std.*."),
             ("TRAP_ITER_METHOD", r"\.(?:iter|into_iter|iter_mut)\s*\(", "Blood collections do not use .iter().", "Use 'for x in xs', 'for x in mut xs', or .map/.filter."),
-            ("TRAP_RUST_PATH_SEP", r"::", "Blood uses '.' instead of '::' for module paths.", "Replace '::' with '.'."),
+            ("TRAP_RUST_PATH_SEP", r"::(?!<)", "Blood uses '.' instead of '::' for module paths.", "Replace '::' with '.'."),
+            ("TRAP_DIAMOND_NEQ", r"<>", "SQL/VB inequality operator '<>' is invalid in Blood.", "Use '!=' instead of '<>'."),
+            ("TRAP_INC_DEC_OP", r"\+\+|--", "Increment/decrement '++'/'--' does not exist in Blood.", "Use 'i += 1' or 'i -= 1'."),
+            ("TRAP_DO_WHILE", r"\bdo\s*\{[^}]*\}\s*while\b", "Blood has no 'do ... while' loop.", "Use 'loop { ... if !cond { break } }'."),
+            ("TRAP_CATCH_PAREN", r"\bcatch\s*\(", "Blood 'catch' takes match arms in braces.", "Use 'catch { Err => ..., _ => ... }'."),
+            ("TRAP_ANON_FN_EXPR", r"(?:=|\(|,|return)\s*fn\s*\([^)]*\)\s*(?:->\s*[A-Za-z0-9_.<>,\s]+)?\{", "Anonymous 'fn(...)' closure expression is invalid in Blood.", "Closures in Blood use '{ x => ... }'."),
+            ("TRAP_JS_STRING_METHOD", r"\.(?:indexOf|toUpperCase|toLowerCase|toFixed|toString)\s*\(|(?<!fn\s)\.(?:includes)\s*\((?!\s*\.)", "JavaScript string/value method does not exist in Blood.", "Use .find(), .contains(), .to_ascii_uppercase(), .to_ascii_lowercase(), or \"$x\"."),
+            ("TRAP_JS_MATH_PARSE", r"(?<![.\w])(?:Math\.(?:sin|cos|tan|floor|ceil|round|abs|sqrt|pow|max|min|log|exp|PI|E)\b|(?:parseFloat|parseInt)\s*\()", "JavaScript Math/parseFloat/parseInt API does not exist in Blood.", "Use std.math.* or std.num.parse_f64 / std.num.parse_i64."),
+            ("TRAP_RETIRED_COPY", r"\.copy\s*\(\s*\)", "'.copy()' is retired in Blood.", "Use '.clone()' or '.to_owned()' (views)."),
         ]:
             m = re.search(pat, mline)
             if m:
@@ -344,6 +472,24 @@ def scan_habits(source: str, masked: str, block_comments: list[tuple[int, int, s
                     "Bare enum constructor without leading dot or enum qualifier.",
                     "Prefix with '.' (.Some(x), .Ok(v), .Err(e)) or Option.Some/Result.Ok.",
                 ))
+
+        # Switch / case X:
+        if re.search(r"\bswitch\s*(?:\(|[A-Za-z0-9_\"']+\s*\{)", mline) or (
+            brace_depth > 0 and re.match(r"^\s*case\s+[^:\n]+:(?!:)", mline)
+        ):
+            findings.append(make_finding(
+                "TRAP_SWITCH_CASE", "habits", "error", file_name, ln, 1, raw_line,
+                "'switch' / 'case X:' does not exist in Blood.",
+                "Use 'match x { Pat => ..., _ => ... }'.",
+            ))
+
+        # Python slicing xs[a:b] (excluding comprehensions and type annotations)
+        if re.search(r"[A-Za-z0-9_)\]]\[[^\[\];=\n]*(?<!\bfor\s)(?::)[^\[\];=\n]*\]", mline) and not re.search(r"\bfor\b.*\bin\b", mline):
+            findings.append(make_finding(
+                "TRAP_PYTHON_SLICE", "habits", "error", file_name, ln, 1, raw_line,
+                "Python-style ':' slicing is invalid in Blood.",
+                "Blood slice ranges use '..' (e.g., 'xs[a..b]').",
+            ))
 
         # Trailing semicolon in function bodies
         if brace_depth > 0 and re.search(r";\s*$", mline) and not re.search(r"\[[^\]]*;[^\]]*\]", mline):
@@ -789,22 +935,35 @@ def demo() -> dict[str, Any]:
         "    let it = xs.iter()\n"
         "    let opt = Some(1)\n"
         "    let path = Option::Some(1)\n"
+        "    let ne = p <> 0\n"
+        "    let inc = p++\n"
+        "    let sl = xs[0:2]\n"
+        "    do { p += 1 } while p < 3\n"
+        "    switch (p) { case 1: 0 }\n"
+        "    try { x } catch (e) { 0 }\n"
+        "    let f = fn(y: u64) { y }\n"
+        "    let idx = x.indexOf(\"b\")\n"
+        "    let mv = Math.sin(1.0)\n"
+        "    let cp = xs.copy()\n"
         "    0u64\n"
         "}\n"
         "async fn foo() { await bar() }\n"
     )
     traps_res = audit_payload({"source": traps_src})
     trap_ids = {f["rule_id"] for f in traps_res["findings"]}
-    expected_18 = {
+    expected_28 = {
         "TRAP_POW_OP", "TRAP_ASYNC_FN", "TRAP_CAMEL_STARTS_ENDS_WITH", "TRAP_JSON_JS_API",
         "TRAP_STRING_TYPE", "TRAP_BLOCK_COMMENT", "TRAP_IMPORT_FROM", "TRAP_AS_CAST",
         "TRAP_LET_MUT", "TRAP_TRIPLE_EQ", "TRAP_PRINTLN_MACRO", "TRAP_STD_COLLECTIONS",
         "TRAP_ITER_METHOD", "TRAP_MISSING_NAMESPACE", "TRAP_MISSING_VISIBILITY",
         "TRAP_RUST_PATH_SEP", "TRAP_SEMICOLON_STMT", "TRAP_BARE_SOME_OK",
+        "TRAP_DIAMOND_NEQ", "TRAP_INC_DEC_OP", "TRAP_PYTHON_SLICE", "TRAP_DO_WHILE",
+        "TRAP_SWITCH_CASE", "TRAP_CATCH_PAREN", "TRAP_ANON_FN_EXPR",
+        "TRAP_JS_STRING_METHOD", "TRAP_JS_MATH_PARSE", "TRAP_RETIRED_COPY",
     }
     check(
-        "All 18 cross-language habit traps detected",
-        expected_18.issubset(trap_ids),
+        "All 28 cross-language habit traps detected",
+        expected_28.issubset(trap_ids),
     )
 
     # 3. All 9 compat rules (0.0.21 -> 0.0.25)
@@ -890,6 +1049,7 @@ def demo() -> dict[str, Any]:
         ("Unknown field rejected", '{"source":"a","path":"/etc/passwd"}'),
         ("Oversized >1 MiB rejected", '{"source":"' + ("x" * (MAX_INPUT_BYTES + 10)) + '"}'),
         ("Nesting depth 129 rejected", ("[" * 129) + ("]" * 129)),
+        ("Lone UTF-16 surrogate rejected", '{"source":"\\uD800"}'),
     ]
     for label, payload in strict_cases:
         res = verify_raw(payload)

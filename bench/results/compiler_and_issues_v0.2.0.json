@@ -1,0 +1,223 @@
+{
+  "benchmark": "anomalyco/blood#5817, #7804, live blood 0.0.21 compiler, and SARIF 2.1.0",
+  "version": "0.2.0",
+  "issue_5817": {
+    "passed": 9,
+    "total": 9,
+    "cases": [
+      {
+        "case": "pow_op",
+        "expected": "TRAP_POW_OP",
+        "hit": true,
+        "got": [
+          "TRAP_POW_OP"
+        ]
+      },
+      {
+        "case": "diamond_neq",
+        "expected": "TRAP_DIAMOND_NEQ",
+        "hit": true,
+        "got": [
+          "TRAP_DIAMOND_NEQ"
+        ]
+      },
+      {
+        "case": "inc_dec",
+        "expected": "TRAP_INC_DEC_OP",
+        "hit": true,
+        "got": [
+          "TRAP_INC_DEC_OP"
+        ]
+      },
+      {
+        "case": "py_slice",
+        "expected": "TRAP_PYTHON_SLICE",
+        "hit": true,
+        "got": [
+          "TRAP_PYTHON_SLICE"
+        ]
+      },
+      {
+        "case": "do_while",
+        "expected": "TRAP_DO_WHILE",
+        "hit": true,
+        "got": [
+          "TRAP_DO_WHILE"
+        ]
+      },
+      {
+        "case": "case_colon",
+        "expected": "TRAP_SWITCH_CASE",
+        "hit": true,
+        "got": [
+          "TRAP_SWITCH_CASE"
+        ]
+      },
+      {
+        "case": "catch_paren",
+        "expected": "TRAP_CATCH_PAREN",
+        "hit": true,
+        "got": [
+          "TRAP_CATCH_PAREN"
+        ]
+      },
+      {
+        "case": "async_fn",
+        "expected": "TRAP_ASYNC_FN",
+        "hit": true,
+        "got": [
+          "TRAP_ASYNC_FN"
+        ]
+      },
+      {
+        "case": "anon_fn",
+        "expected": "TRAP_ANON_FN_EXPR",
+        "hit": true,
+        "got": [
+          "TRAP_ANON_FN_EXPR"
+        ]
+      }
+    ]
+  },
+  "issue_7804_and_copy": {
+    "passed": 12,
+    "total": 12,
+    "cases": [
+      {
+        "case": "startsWith",
+        "expected": "TRAP_CAMEL_STARTS_ENDS_WITH",
+        "hit": true,
+        "got": [
+          "TRAP_CAMEL_STARTS_ENDS_WITH"
+        ]
+      },
+      {
+        "case": "endsWith",
+        "expected": "TRAP_CAMEL_STARTS_ENDS_WITH",
+        "hit": true,
+        "got": [
+          "TRAP_CAMEL_STARTS_ENDS_WITH"
+        ]
+      },
+      {
+        "case": "includes",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "indexOf",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "toUpperCase",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "toLowerCase",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "toFixed",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "toString",
+        "expected": "TRAP_JS_STRING_METHOD",
+        "hit": true,
+        "got": [
+          "TRAP_JS_STRING_METHOD"
+        ]
+      },
+      {
+        "case": "Math_sin",
+        "expected": "TRAP_JS_MATH_PARSE",
+        "hit": true,
+        "got": [
+          "TRAP_JS_MATH_PARSE"
+        ]
+      },
+      {
+        "case": "parseFloat",
+        "expected": "TRAP_JS_MATH_PARSE",
+        "hit": true,
+        "got": [
+          "TRAP_JS_MATH_PARSE"
+        ]
+      },
+      {
+        "case": "JSON_stringify",
+        "expected": "TRAP_JSON_JS_API",
+        "hit": true,
+        "got": [
+          "TRAP_JSON_JS_API"
+        ]
+      },
+      {
+        "case": "retired_copy",
+        "expected": "TRAP_RETIRED_COPY",
+        "hit": true,
+        "got": [
+          "TRAP_RETIRED_COPY"
+        ]
+      }
+    ]
+  },
+  "live_compiler_speedup": {
+    "preflight_session_median_ms": 0.035,
+    "blood_check_warm_median_ms": 54.66,
+    "blood_lint_warm_median_ms": 55.81,
+    "speedup_vs_check": 1563.6,
+    "speedup_vs_lint": 1596.6
+  },
+  "real_compiler_compression": {
+    "warm_check_clean": {
+      "raw_bytes": 1537,
+      "norm_bytes": 149,
+      "byte_reduction_pct": 90.31,
+      "raw_bpe_approx": 385,
+      "norm_bpe_approx": 38,
+      "token_reduction_pct": 90.13
+    },
+    "live_check_broken_pow": {
+      "raw_bytes": 1622,
+      "norm_bytes": 531,
+      "byte_reduction_pct": 67.26,
+      "raw_bpe_approx": 406,
+      "norm_bpe_approx": 133,
+      "token_reduction_pct": 67.24
+    },
+    "warm_lint_clean": {
+      "raw_bytes": 66,
+      "norm_bytes": 149,
+      "byte_reduction_pct": -125.76,
+      "raw_bpe_approx": 17,
+      "norm_bpe_approx": 38,
+      "token_reduction_pct": -123.53
+    }
+  },
+  "sarif_2_1_0_validation": {
+    "valid": true,
+    "errors": [],
+    "results_count": 3,
+    "rules_count": 3
+  }
+}

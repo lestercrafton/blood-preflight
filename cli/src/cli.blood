@@ -2,7 +2,7 @@ namespace cli
 
 pub const MAX_INPUT_BYTES: u64 = core.MAX_INPUT_BYTES
 pub const MAX_SESSION_LINE_BYTES: u64 = core.MAX_SESSION_LINE_BYTES
-pub const VERSION_STR: str = "blood-preflight 0.1.0 (blood 0.0.21, schema blood-preflight/v1)"
+pub const VERSION_STR: str = "blood-preflight 0.2.0 (blood 0.0.21, schema blood-preflight/v1)"
 
 priv fn is_all_ascii_ws(raw: [u8]) -> bool {
     for i in 0u64..raw.len {
@@ -37,13 +37,15 @@ priv fn write_help(mut out_buf: std.bytes.Bytes) -> bool needs { std.sys.Stdio }
     out_buf.clear()
     out_buf.push_str(VERSION_STR)
     out_buf.push_str("\nUsage:\n")
-    out_buf.push_str("  blood-preflight audit       Read AuditInput JSON from stdin, emit PreflightReport JSON\n")
-    out_buf.push_str("  blood-preflight explain     Read ExplainInput JSON or compiler output from stdin, emit ExplainReport JSON\n")
-    out_buf.push_str("  blood-preflight compat      Read CompatInput JSON from stdin, emit CompatReport JSON\n")
-    out_buf.push_str("  blood-preflight normalize   Read NormalizeInput JSON or compiler output from stdin, emit NormalizeReport JSON\n")
-    out_buf.push_str("  blood-preflight --session   Run persistent NDJSON session loop on stdin/stdout\n")
-    out_buf.push_str("  blood-preflight --version   Print version and exit 0\n")
-    out_buf.push_str("  blood-preflight --help      Print this usage summary and exit 0\n")
+    out_buf.push_str("  blood-preflight audit         Read AuditInput JSON from stdin, emit PreflightReport JSON\n")
+    out_buf.push_str("  blood-preflight audit_package Read AuditPackageInput JSON from stdin, emit PreflightReport JSON\n")
+    out_buf.push_str("  blood-preflight sarif         Read AuditInput or AuditPackageInput JSON from stdin, emit SARIF 2.1.0 JSON\n")
+    out_buf.push_str("  blood-preflight explain       Read ExplainInput JSON or compiler output from stdin, emit ExplainReport JSON\n")
+    out_buf.push_str("  blood-preflight compat        Read CompatInput JSON from stdin, emit CompatReport JSON\n")
+    out_buf.push_str("  blood-preflight normalize     Read NormalizeInput JSON or compiler output from stdin, emit NormalizeReport JSON\n")
+    out_buf.push_str("  blood-preflight --session     Run persistent NDJSON session loop on stdin/stdout\n")
+    out_buf.push_str("  blood-preflight --version     Print version and exit 0\n")
+    out_buf.push_str("  blood-preflight --help        Print this usage summary and exit 0\n")
     out_buf.push_str("Exit codes: 0=clean, 1=findings/issues, 2=usage/input/JSON error")
     write_out_buf_line(mut out_buf)
 }
@@ -120,6 +122,26 @@ priv fn run_one_shot(subcmd: str, input_text: str, mut out_buf: std.bytes.Bytes)
         let code = rep.exit_code
         core.encode_preflight_report_into(rep, mut out_buf)
         if write_out_buf_line(mut out_buf) { code } else { 2u8 }
+    } else if subcmd == "audit_package" {
+        let rep = try {
+            core.run_audit_package_json(input_text, 1u64)?
+        } catch {
+            e => {
+                return emit_cli_error(core.PreflightError.message(e), mut out_buf)
+            }
+        }
+        let code = rep.exit_code
+        core.encode_preflight_report_into(rep, mut out_buf)
+        if write_out_buf_line(mut out_buf) { code } else { 2u8 }
+    } else if subcmd == "sarif" {
+        let (code, sarif_text) = try {
+            core.run_sarif_json(input_text, 1u64)?
+        } catch {
+            e => {
+                return emit_cli_error(core.PreflightError.message(e), mut out_buf)
+            }
+        }
+        if write_str_line(sarif_text, mut out_buf) { code } else { 2u8 }
     } else if subcmd == "explain" {
         let rep = try {
             core.run_explain_input(input_text)?
@@ -293,7 +315,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let out_buf = std.bytes.Bytes.with_capacity(4096u64)
     if args.len() != 1u64 {
         return emit_cli_error(
-            "expected exactly 1 argument (audit|explain|compat|normalize|--session|--help|--version)",
+            "expected exactly 1 argument (audit|audit_package|sarif|explain|compat|normalize|--session|--help|--version)",
             mut out_buf,
         )
     }
@@ -305,6 +327,8 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     } else if subcmd == "--session" {
         run_session_loop(mut out_buf)
     } else if subcmd == "audit"
+        || subcmd == "audit_package"
+        || subcmd == "sarif"
         || subcmd == "explain"
         || subcmd == "compat"
         || subcmd == "normalize"

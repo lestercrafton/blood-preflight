@@ -140,10 +140,11 @@ pub fn run_audit_input(input: AuditInput, audit_id: u64) -> PreflightReport fail
 
     let lex = lex_source(input.source)
     let findings: Vec<Finding> = Vec.with_capacity(8u64)
+    let strict_style = input.mode != "compiler"
 
     let p0 = begin_audit(audit_id, input.source, input.manifest, target)
     let t1 = checkout_habits(move p0)
-    let _ = scan_habits(input.source, lex, file_name, mut findings)
+    let _ = scan_habits_with_mode(input.source, lex, file_name, strict_style, mut findings)
     let p1 = complete_habits(move t1)?
 
     let t2 = checkout_compat(move p1)
@@ -156,6 +157,81 @@ pub fn run_audit_input(input: AuditInput, audit_id: u64) -> PreflightReport fail
 
     let report = emit_preflight_report(move p3, move findings, move caps_summary)?
     report
+}
+
+pub fn run_audit_package_input(input: AuditPackageInput, audit_id: u64) -> PreflightReport fails { PreflightError } {
+    if input.sources.is_empty() {
+        fail .InvalidInput { detail: "field 'sources' must not be empty" }
+    }
+    match input.manifest {
+        .Some(m) => {
+            if m.len() > MAX_INPUT_BYTES {
+                fail .PayloadTooLarge { size: m.len(), limit: MAX_INPUT_BYTES }
+            }
+        },
+        .None => {},
+    }
+    if input.target_version.len() > MAX_INPUT_BYTES {
+        fail .PayloadTooLarge { size: input.target_version.len(), limit: MAX_INPUT_BYTES }
+    }
+
+    let total_src_bytes: u64 = 0u64
+    let lexes: Vec<LexerResult> = Vec.with_capacity(input.sources.len())
+    for i in 0u64..input.sources.len() {
+        let s = input.sources[i].source
+        total_src_bytes = total_src_bytes.saturating_add(s.len())
+        if total_src_bytes > MAX_INPUT_BYTES {
+            fail .PayloadTooLarge { size: total_src_bytes, limit: MAX_INPUT_BYTES }
+        }
+        lexes.push(lex_source(s))
+    }
+
+    let target = if input.target_version.len() == 0u64 {
+        DEFAULT_TARGET_VERSION
+    } else {
+        input.target_version.clone()
+    }
+    let strict_style = input.mode != "compiler"
+    let findings: Vec<Finding> = Vec.with_capacity(16u64)
+
+    let p0 = begin_audit(audit_id, input.sources[0u64].source, input.manifest, target)
+    let t1 = checkout_habits(move p0)
+    for i in 0u64..input.sources.len() {
+        let _ = scan_habits_with_mode(input.sources[i].source, lexes[i], input.sources[i].file, strict_style, mut findings)
+    }
+    let p1 = complete_habits(move t1)?
+
+    let t2 = checkout_compat(move p1)
+    for i in 0u64..input.sources.len() {
+        let m_arg: Option<str> = if i == 0u64 { clone_opt_str(input.manifest) } else { .None }
+        let _ = scan_compat(input.sources[i].source, lexes[i], m_arg, target, input.sources[i].file, mut findings)
+    }
+    let p2 = complete_compat(move t2)?
+
+    let t3 = checkout_caps(move p2)
+    let caps_summary = scan_package_caps_and_deps(input.sources, lexes, input.manifest, mut findings)
+    let p3 = complete_caps(move t3)?
+
+    let report = emit_preflight_report(move p3, move findings, move caps_summary)?
+    report
+}
+
+pub fn run_audit_package_json(raw_json: str, audit_id: u64) -> PreflightReport fails { PreflightError } {
+    let input = parse_audit_package_input(raw_json)?
+    let report = run_audit_package_input(input, audit_id)?
+    report
+}
+
+pub fn run_sarif_json(raw_json: str, audit_id: u64) -> (u8, str) fails { PreflightError } {
+    let has_sources = parse_sarif_input_mode_has_sources(raw_json)?
+    let report = if has_sources {
+        run_audit_package_json(raw_json, audit_id)?
+    } else {
+        run_audit_json(raw_json, audit_id)?
+    }
+    let code = report.exit_code
+    let sarif_str = encode_sarif_json(report)
+    (code, move sarif_str)
 }
 
 pub fn run_audit_json(raw_json: str, audit_id: u64) -> PreflightReport fails { PreflightError } {
@@ -340,12 +416,19 @@ priv fn dispatch_session_bytes_into(
     let SessionRequest {
         op,
         source,
+        sources,
         manifest,
         target_version,
         file,
+        mode,
         text,
         raw,
     } = move req
+
+    let mode_str = match mode {
+        .Some(m) => m,
+        .None => "strict",
+    }
 
     if op == "ping" {
         out.clear()
@@ -370,9 +453,77 @@ priv fn dispatch_session_bytes_into(
             manifest: move manifest,
             target_version: move tv,
             file: move fl,
+            mode: move mode_str,
         }
         let rep = run_audit_input(inp, audit_id)?
         encode_preflight_report_into(rep, mut out)
+        return
+    }
+    if op == "audit_package" {
+        let srcs = match sources {
+            .Some(sv) => sv,
+            .None => fail .InvalidInput { detail: "missing required field: sources" },
+        }
+        let tv = match target_version {
+            .Some(v) => v,
+            .None => DEFAULT_TARGET_VERSION,
+        }
+        let inp = AuditPackageInput {
+            sources: move srcs,
+            manifest: move manifest,
+            target_version: move tv,
+            mode: move mode_str,
+        }
+        let rep = run_audit_package_input(inp, audit_id)?
+        encode_preflight_report_into(rep, mut out)
+        return
+    }
+    if op == "sarif" {
+        let tv = match target_version {
+            .Some(v) => v,
+            .None => DEFAULT_TARGET_VERSION,
+        }
+        let rep = match sources {
+            .Some(srcs) => {
+                let inp = AuditPackageInput {
+                    sources: move srcs,
+                    manifest: move manifest,
+                    target_version: move tv,
+                    mode: move mode_str,
+                }
+                run_audit_package_input(inp, audit_id)?
+            },
+            .None => {
+                let src = match source {
+                    .Some(s) => s,
+                    .None => fail .InvalidInput { detail: "missing required field: source or sources" },
+                }
+                let fl = match file {
+                    .Some(f) => f,
+                    .None => "input.blood",
+                }
+                let inp = AuditInput {
+                    source: move src,
+                    manifest: move manifest,
+                    target_version: move tv,
+                    file: move fl,
+                    mode: move mode_str,
+                }
+                run_audit_input(inp, audit_id)?
+            },
+        }
+        let code = rep.exit_code
+        let is_ok = rep.ok
+        let sarif_buf = std.bytes.Bytes.with_capacity(512u64)
+        encode_sarif_report_into(rep, mut sarif_buf)
+        out.clear()
+        out.push_str("{\"schema_version\":\"blood-preflight/v1\",\"ok\":")
+        if is_ok { out.push_str("true") } else { out.push_str("false") }
+        out.push_str(",\"exit_code\":")
+        out.push_u64(code.to_u64())
+        out.push_str(",\"sarif\":")
+        out.push_bytes(sarif_buf.view_of())
+        out.push_byte(125u8)
         return
     }
     if op == "compat" {

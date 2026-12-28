@@ -1,0 +1,187 @@
+{
+  "benchmark": "anomalyco/blood@v0.0.25 wild corpus + local packages",
+  "version": "0.2.0",
+  "upstream_strict": {
+    "mode": "strict",
+    "tested_files": 3565,
+    "total_bytes": 117606626,
+    "elapsed_sec": 3.2991,
+    "files_per_sec": 1080.6,
+    "mib_per_sec": 34.0,
+    "clean_files": 2908,
+    "clean_pct": 81.57,
+    "flagged_files": 657,
+    "errors": 0,
+    "by_rule": {
+      "TRAP_SEMICOLON_STMT": 50448,
+      "TRAP_MISSING_VISIBILITY": 2369,
+      "COMPAT_TRIANGULAR_PAIR_LOOP": 52,
+      "COMPAT_FS_IMPL_MISSING_NLINK": 28,
+      "TRAP_ITER_METHOD": 16,
+      "COMPAT_VM_ONLY_TEST_TAPE": 8,
+      "COMPAT_LINT_JSON_SCHEMA_V0_V1": 1
+    },
+    "samples": {
+      "TRAP_MISSING_VISIBILITY": [
+        "examples/c-library/main.blood:13:1 'struct Above { limit: f64, count: u64 }'",
+        "examples/c-library/main.blood:16:1 'fn count_above(x: f64, mut a: Above) {'",
+        "examples/c-library/main.blood:20:1 'fn above_mean(xs: [f64]) -> u64 needs { Stats } {'"
+      ],
+      "TRAP_SEMICOLON_STMT": [
+        "std/arena.blood:196:64 'let info: std.meta.DefInfo = std.meta.def_info(s, s.target);'",
+        "std/arena.blood:198:54 'let b: std.meta.Builder = std.meta.builder(s);'",
+        "std/arena.blood:214:10 '};'"
+      ],
+      "COMPAT_TRIANGULAR_PAIR_LOOP": [
+        "std/bits_tests.blood:116:9 'for b in (a + 1)..64 {'",
+        "std/map_tests.blood:4093:9 'for j in (i + 1)..hashes.len() {'",
+        "std/vec_tests.blood:283:9 'for j in i + 1..n { if a[j] < a[m] { m = j } }'"
+      ],
+      "TRAP_ITER_METHOD": [
+        "std/soa_tests.blood:433:17 'let it = nc.iter();'",
+        "std/soa_tests.blood:488:36 'let it: Particle.SoA.Iter = ps.iter();'",
+        "std/soa_tests.blood:500:18 'let sit = ss.iter();'"
+      ],
+      "COMPAT_VM_ONLY_TEST_TAPE": [
+        "std/sort_tests.blood:6:78 'test \"tape sorts use the portable key and unstable paths\" (seed: u64, mut t: std.Tape) {'",
+        "std/tape_tests.blood:4:73 'test \"tape property round trips bytes through MemFs\" (seed: u64, mut t: std.Tape) {'",
+        "std/tape_tests.blood:28:71 'test \"tape property drives a simulated disk crash\" (seed: u64, mut t: std.Tape) {'"
+      ],
+      "COMPAT_FS_IMPL_MISSING_NLINK": [
+        "std/sys_host_tests.blood:287:6 'priv layer StdinStubFs: std.sys.Fs needs { StdinFixture } {'",
+        "std/sys_host_tests.blood:661:6 'priv layer WhichStubFs: std.sys.Fs needs { WhichFsTape } {'",
+        "std/test.blood:6:5 'pub layer std.sys.Fs.Empty: std.sys.Fs {'"
+      ],
+      "COMPAT_LINT_JSON_SCHEMA_V0_V1": [
+        "std/ws/api_tests.blood:6:44 'assert plain.notes.len() == 0 && plain.blocked_callers == 0'"
+      ]
+    }
+  },
+  "upstream_compiler": {
+    "mode": "compiler",
+    "tested_files": 3565,
+    "total_bytes": 117606626,
+    "elapsed_sec": 2.1313,
+    "files_per_sec": 1672.7,
+    "mib_per_sec": 52.6,
+    "clean_files": 3493,
+    "clean_pct": 97.98,
+    "flagged_files": 72,
+    "errors": 0,
+    "by_rule": {
+      "COMPAT_TRIANGULAR_PAIR_LOOP": 52,
+      "COMPAT_FS_IMPL_MISSING_NLINK": 28,
+      "TRAP_ITER_METHOD": 16,
+      "COMPAT_VM_ONLY_TEST_TAPE": 8,
+      "COMPAT_LINT_JSON_SCHEMA_V0_V1": 1
+    },
+    "samples": {
+      "COMPAT_TRIANGULAR_PAIR_LOOP": [
+        "std/bits_tests.blood:116:9 'for b in (a + 1)..64 {'",
+        "std/map_tests.blood:4093:9 'for j in (i + 1)..hashes.len() {'",
+        "std/vec_tests.blood:283:9 'for j in i + 1..n { if a[j] < a[m] { m = j } }'"
+      ],
+      "TRAP_ITER_METHOD": [
+        "std/soa_tests.blood:433:17 'let it = nc.iter();'",
+        "std/soa_tests.blood:488:36 'let it: Particle.SoA.Iter = ps.iter();'",
+        "std/soa_tests.blood:500:18 'let sit = ss.iter();'"
+      ],
+      "COMPAT_VM_ONLY_TEST_TAPE": [
+        "std/sort_tests.blood:6:78 'test \"tape sorts use the portable key and unstable paths\" (seed: u64, mut t: std.Tape) {'",
+        "std/tape_tests.blood:4:73 'test \"tape property round trips bytes through MemFs\" (seed: u64, mut t: std.Tape) {'",
+        "std/tape_tests.blood:28:71 'test \"tape property drives a simulated disk crash\" (seed: u64, mut t: std.Tape) {'"
+      ],
+      "COMPAT_FS_IMPL_MISSING_NLINK": [
+        "std/sys_host_tests.blood:287:6 'priv layer StdinStubFs: std.sys.Fs needs { StdinFixture } {'",
+        "std/sys_host_tests.blood:661:6 'priv layer WhichStubFs: std.sys.Fs needs { WhichFsTape } {'",
+        "std/test.blood:6:5 'pub layer std.sys.Fs.Empty: std.sys.Fs {'"
+      ],
+      "COMPAT_LINT_JSON_SCHEMA_V0_V1": [
+        "std/ws/api_tests.blood:6:44 'assert plain.notes.len() == 0 && plain.blocked_callers == 0'"
+      ]
+    }
+  },
+  "toolchain_0_0_21_examples_strict": {
+    "mode": "strict",
+    "tested_files": 16,
+    "total_bytes": 52323,
+    "elapsed_sec": 0.0064,
+    "files_per_sec": 2503.7,
+    "mib_per_sec": 7.8,
+    "clean_files": 15,
+    "clean_pct": 93.75,
+    "flagged_files": 1,
+    "errors": 0,
+    "by_rule": {
+      "COMPAT_TRIANGULAR_PAIR_LOOP": 1
+    },
+    "samples": {
+      "COMPAT_TRIANGULAR_PAIR_LOOP": [
+        "examples/idioms.blood:40:9 'for j in (i + 1)..xs.len() {'"
+      ]
+    }
+  },
+  "local_packages_caps_comparison": {
+    "packages_tested": 8,
+    "single_file_CAPS_OVERBROAD_UNUSED": 8,
+    "audit_package_CAPS_OVERBROAD_UNUSED": 0,
+    "details": [
+      {
+        "package": "blood-preflight/core",
+        "files": 11,
+        "single_file_overbroad": 0,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-preflight/cli",
+        "files": 2,
+        "single_file_overbroad": 0,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-cassette/core",
+        "files": 6,
+        "single_file_overbroad": 0,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-cassette/cli",
+        "files": 2,
+        "single_file_overbroad": 2,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-mcp-http/core",
+        "files": 9,
+        "single_file_overbroad": 0,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-mcp-http/cli",
+        "files": 2,
+        "single_file_overbroad": 2,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-planner/core",
+        "files": 3,
+        "single_file_overbroad": 2,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      },
+      {
+        "package": "blood-outages/core",
+        "files": 3,
+        "single_file_overbroad": 2,
+        "audit_package_overbroad": 0,
+        "unused_caps": []
+      }
+    ]
+  }
+}

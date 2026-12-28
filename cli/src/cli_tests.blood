@@ -216,3 +216,32 @@ test "cli extra unexpected arg or missing arg exits 2" {
     assert out2.contains("\"exit_code\":2")
     assert err2.contains("blood-preflight error:")
 }
+
+test "cli audit_package and sarif subcommands and session ops" {
+    let pkg_json = "{\"sources\":[{\"file\":\"a.blood\",\"source\":\"namespace p\\npub fn a() { let _ = std.os.args() }\\n\"},{\"file\":\"b.blood\",\"source\":\"namespace p\\npub fn b(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }\\n\"}],\"manifest\":\"Package {\\n  name: \\\"p\\\"\\n  caps: [.Stdio, .Env]\\n}\\n\"}"
+    let (c1, out1, err1) = run_cli_case(["audit_package"], pkg_json)?
+    assert c1 == 0u8
+    assert err1.len() == 0u64
+    assert_valid_json(out1.trim())
+    assert out1.contains("\"verdict\":\"clean\"")
+
+    let sarif_in = "{\"source\":\"namespace p\\npub fn f(x: u64) -> u64 { x ** 2u64 }\\n\",\"file\":\"p.blood\"}"
+    let (c2, out2, err2) = run_cli_case(["sarif"], sarif_in)?
+    assert c2 == 1u8
+    assert err2.len() == 0u64
+    assert_valid_json(out2.trim())
+    assert out2.contains("\"version\":\"2.1.0\"")
+    assert out2.contains("\"ruleId\":\"TRAP_POW_OP\"")
+
+    let sess_in = "{\"op\":\"audit_package\",\"sources\":[{\"file\":\"a.blood\",\"source\":\"namespace p\\npub fn f() -> u64 { 1u64 }\\n\"}]}\n{\"op\":\"sarif\",\"source\":\"namespace p\\npub fn f(x: u64) -> u64 { x <> 0u64 }\\n\",\"file\":\"q.blood\"}\n"
+    let (c3, out3, err3) = run_cli_case(["--session"], sess_in)?
+    assert c3 == 0u8
+    assert err3.len() == 0u64
+    let lines = out3.lines()
+    assert lines.len() == 2u64
+    assert_valid_json(lines[0u64])
+    assert_valid_json(lines[1u64])
+    assert lines[0u64].contains("\"verdict\":\"clean\"")
+    assert lines[1u64].contains("\"sarif\":")
+    assert lines[1u64].contains("\"TRAP_DIAMOND_NEQ\"")
+}

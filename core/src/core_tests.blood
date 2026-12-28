@@ -30,6 +30,7 @@ priv fn assert_has_habit(src: str, expected_rule: str) {
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "habit_case.blood",
+        mode: "strict",
     }
     let rep = try {
         run_audit_input(inp, 1u64)?
@@ -196,6 +197,7 @@ test "clean idiomatic Blood syntax produces zero findings" {
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "clean.blood",
+        mode: "strict",
     }, 101u64)?
 
     assert rep.ok
@@ -214,6 +216,7 @@ test "clean forwarding layer and std.time.Duration with local config" {
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "fs_layer.blood",
+        mode: "strict",
     }, 102u64)?
 
     assert rep.ok
@@ -231,6 +234,7 @@ test "clean test provide MemFs and Stdio.Capture on caps: [] manifest" {
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "pure_tests.blood",
+        mode: "strict",
     }, 103u64)?
 
     assert rep.ok
@@ -279,6 +283,7 @@ test "habits rule 06 TRAP_BLOCK_COMMENT without inner cascade" {
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "bc.blood",
+        mode: "strict",
     }, 206u64)?
     assert rep.findings.len() == 1u64
     assert !has_rule(rep.findings, "TRAP_POW_OP")
@@ -337,6 +342,7 @@ test "habits rule 17 TRAP_SEMICOLON_STMT" {
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "arr.blood",
+        mode: "strict",
     }, 217u64)?
     assert clean_arr.ok
 }
@@ -428,6 +434,7 @@ test "caps audit detects CAPS_UNDECLARED" {
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 401u64)?
     assert !rep.ok
     assert has_rule(rep.findings, "CAPS_UNDECLARED")
@@ -443,6 +450,7 @@ test "caps audit detects CAPS_OVERBROAD_UNUSED" {
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 402u64)?
     assert !rep.ok
     assert has_rule(rep.findings, "CAPS_OVERBROAD_UNUSED")
@@ -457,6 +465,7 @@ test "caps audit detects CAPS_OMITTED" {
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 403u64)?
     assert !rep.ok
     assert has_rule(rep.findings, "CAPS_OMITTED")
@@ -471,6 +480,7 @@ test "caps audit detects CAPS_MANIFEST_INVALID" {
         manifest: .Some("   "),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 404u64)?
     assert !rep_empty.ok
     assert has_rule(rep_empty.findings, "CAPS_MANIFEST_INVALID")
@@ -480,6 +490,7 @@ test "caps audit detects CAPS_MANIFEST_INVALID" {
         manifest: .Some("Package { name: \"p\" "),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 405u64)?
     assert !rep_bad.ok
     assert has_rule(rep_bad.findings, "CAPS_MANIFEST_INVALID")
@@ -493,6 +504,7 @@ test "caps audit detects DEPS_UNLISTED_PACKAGE and DEPS_DUPLICATE" {
         manifest: .Some(manifest_unlisted),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 406u64)?
     assert !rep1.ok
     assert has_rule(rep1.findings, "DEPS_UNLISTED_PACKAGE")
@@ -505,6 +517,7 @@ test "caps audit detects DEPS_UNLISTED_PACKAGE and DEPS_DUPLICATE" {
         manifest: .Some(manifest_dup),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 407u64)?
     assert !rep2.ok
     assert has_rule(rep2.findings, "DEPS_DUPLICATE")
@@ -515,6 +528,7 @@ test "caps audit detects DEPS_UNLISTED_PACKAGE and DEPS_DUPLICATE" {
         manifest: .Some(manifest_clean),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 408u64)?
     assert rep_ok.ok
     assert rep_ok.findings.is_empty()
@@ -527,6 +541,7 @@ test "caps audit None manifest skips caps checks cleanly" {
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 409u64)?
     assert rep.ok
     assert !rep.caps_summary.manifest_present
@@ -541,6 +556,7 @@ test "caps audit local scope bindings for params, loops, patterns, and closures 
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 410u64)?
     assert rep.ok
     assert rep.verdict == "clean"
@@ -557,6 +573,7 @@ test "caps audit detects genuine unlisted dep in sibling fn or None arm despite 
         manifest: .Some(manifest.clone()),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 411u64)?
     assert !rep_sibling.ok
     assert has_rule(rep_sibling.findings, "DEPS_UNLISTED_PACKAGE")
@@ -569,6 +586,7 @@ test "caps audit detects genuine unlisted dep in sibling fn or None arm despite 
         manifest: .Some(manifest),
         target_version: DEFAULT_TARGET_VERSION,
         file: "p.blood",
+        mode: "strict",
     }, 412u64)?
     assert !rep_none.ok
     assert has_rule(rep_none.findings, "DEPS_UNLISTED_PACKAGE")
@@ -888,6 +906,7 @@ test "prop strings and comments embedding foreign traps never trigger findings" 
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "prop_clean.blood",
+        mode: "strict",
     }, seed)?
 
     assert rep.ok
@@ -940,6 +959,7 @@ test "prop valid habit traps yield issues exit 1 and valid json roundtrip" (seed
         manifest: .None,
         target_version: DEFAULT_TARGET_VERSION,
         file: "prop_traps.blood",
+        mode: "strict",
     }, seed)?
 
     assert !rep.ok
@@ -1096,4 +1116,154 @@ test "prop json_guard roundtrip and strict rejection invariants" (seed: u64) {
         }
         assert expect_audit_invalid_input(payload)
     }
+}
+
+// === v0.2.0 tests ===
+
+test "all 10 new v0.2.0 habit rules trigger accurately (#5817, #7804, .copy())" {
+    let src = "namespace v2_traps\n\npub fn check_new(x: str, xs: Vec<u64>, p: u64) -> u64 {\n    let ne = p <> 0u64\n    let inc = p++\n    let sl = xs[0u64:2u64]\n    do { p += 1u64 } while p < 3u64\n    switch (p) {\n        case 1u64: 0u64\n    }\n    try { p } catch (e) { 0u64 }\n    let f = fn(y: u64) -> u64 { y }\n    let idx = x.indexOf(\"b\")\n    let mv = Math.sin(1.0)\n    let pf = parseFloat(\"1.5\")\n    let cp = xs.copy()\n    0u64\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "v2_traps.blood",
+        mode: "strict",
+    }, 201u64)?
+    assert !rep.ok
+    assert has_rule(rep.findings, "TRAP_DIAMOND_NEQ")
+    assert has_rule(rep.findings, "TRAP_INC_DEC_OP")
+    assert has_rule(rep.findings, "TRAP_PYTHON_SLICE")
+    assert has_rule(rep.findings, "TRAP_DO_WHILE")
+    assert has_rule(rep.findings, "TRAP_SWITCH_CASE")
+    assert has_rule(rep.findings, "TRAP_CATCH_PAREN")
+    assert has_rule(rep.findings, "TRAP_ANON_FN_EXPR")
+    assert has_rule(rep.findings, "TRAP_JS_STRING_METHOD")
+    assert has_rule(rep.findings, "TRAP_JS_MATH_PARSE")
+    assert has_rule(rep.findings, "TRAP_RETIRED_COPY")
+}
+
+test "v0.2.0 false-positive regressions stay clean on wild Blood idioms" {
+    let src = r#"namespace clean_wild
+
+pub enum Tok {
+    String(str)
+    Err(u64)
+}
+
+pub fn check_ok(a: Option<u64>, b: Option<u64>, xs: Vec<u64>) -> u64 {
+    let s = "<style>${"/*\\0*/"}</style>"
+    let n: u64 = 0u64
+    for i in 0u64..4u64 { n += i; }
+    match (a, b) {
+        (Some(x), Some(y)) => x + y,
+        _ => n,
+    }
+}
+
+pub fn turbofish() -> str {
+    "ok"
+}
+
+pub fn fn_ptr_type(cb: fn(u64) -> u64, x: u64) -> u64 {
+    cb(x)
+}
+
+pub fn RuleSet.includes(r: u64, tier: u64) -> bool {
+    r == tier
+}
+
+pub fn escaped_dollar_and_enum_includes(rules: u64) -> bool {
+    let bad = "$${0"
+    let flag = "--untracked"
+    rules.includes(.Package) && bad.len() > 0u64 && flag.len() > 0u64
+}
+"#
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "clean_wild.blood",
+        mode: "strict",
+    }, 202u64)?
+    assert !has_rule(rep.findings, "TRAP_BLOCK_COMMENT")
+    assert !has_rule(rep.findings, "TRAP_STRING_TYPE")
+    assert !has_rule(rep.findings, "TRAP_BARE_SOME_OK")
+    assert !has_rule(rep.findings, "TRAP_SEMICOLON_STMT")
+    assert !has_rule(rep.findings, "TRAP_ANON_FN_EXPR")
+    assert !has_rule(rep.findings, "TRAP_JS_STRING_METHOD")
+    assert !has_rule(rep.findings, "TRAP_INC_DEC_OP")
+}
+
+test "mode compiler suppresses style-only semicolon and missing visibility" {
+    let src = "namespace comp_mode\n\nfn helper(x: u64) -> u64 {\n    let y: u64 = x;\n    y\n}\n"
+    let rep_strict = run_audit_input(AuditInput {
+        source: src.clone(),
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "comp_mode.blood",
+        mode: "strict",
+    }, 203u64)?
+    assert has_rule(rep_strict.findings, "TRAP_SEMICOLON_STMT")
+    assert has_rule(rep_strict.findings, "TRAP_MISSING_VISIBILITY")
+
+    let rep_comp = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "comp_mode.blood",
+        mode: "compiler",
+    }, 204u64)?
+    assert rep_comp.ok
+    assert rep_comp.findings.is_empty()
+}
+
+test "lone and inverted UTF-16 surrogates rejected by json_guard" {
+    assert expect_audit_invalid_json("{\"source\":\"\\uD800\"}")
+    assert expect_audit_invalid_json("{\"source\":\"\\uDC00\"}")
+    assert expect_audit_invalid_json("{\"source\":\"\\uDBFF\\uD800\"}")
+    assert expect_audit_invalid_json("{\"source\":\"\\uD834\\u0041\"}")
+    // Valid escaped backslash before literal uD800 MUST pass
+    let rep = run_audit_json("{\"source\":\"namespace ok\\npub fn s() -> str { \\\"\\\\uD800\\\" }\\n\"}", 205u64)?
+    assert rep.ok
+}
+
+test "multi-file audit_package unions capabilities across files" {
+    let srcs: Vec<PackageSource> = Vec.new()
+    srcs.push(PackageSource {
+        file: "cli.blood",
+        source: "namespace pkg\npub fn run() {\n    let _ = std.os.args()\n}\n",
+    })
+    srcs.push(PackageSource {
+        file: "out.blood",
+        source: "namespace pkg\npub fn say(s: str) needs { std.sys.Stdio } {\n    std.sys.Stdio.eprintln(s)\n}\n",
+    })
+    let manifest = "Package {\n    name: \"pkg\"\n    version: \"0.2.0\"\n    caps: [.Stdio, .Env]\n}\n"
+    let rep = run_audit_package_input(AuditPackageInput {
+        sources: move srcs,
+        manifest: .Some(manifest),
+        target_version: DEFAULT_TARGET_VERSION,
+        mode: "strict",
+    }, 206u64)?
+    assert rep.ok
+    assert rep.verdict == "clean"
+    assert rep.caps_summary.unused_caps.is_empty()
+    assert rep.caps_summary.missing_caps.is_empty()
+}
+
+test "encode_sarif_json emits valid OASIS SARIF 2.1.0 structure" {
+    let src = "namespace bad\npub fn f(p: u64) -> u64 {\n    let x = p ** 2u64\n    x\n}\n"
+    let rep = run_audit_input(AuditInput {
+        source: src,
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "bad.blood",
+        mode: "strict",
+    }, 207u64)?
+    let sarif = encode_sarif_json(rep)
+    validate_json_str(sarif, MAX_INPUT_BYTES)?
+    assert sarif.contains("\"version\":\"2.1.0\"")
+    assert sarif.contains("\"name\":\"blood-preflight\"")
+    assert sarif.contains("\"ruleId\":\"TRAP_POW_OP\"")
+    assert sarif.contains("\"physicalLocation\"")
+    assert sarif.contains("\"executionSuccessful\":true")
 }

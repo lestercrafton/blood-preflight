@@ -35,13 +35,16 @@ pub enum LexKind {
     BangEq,
     BangEqEq,
     Plus,
+    PlusPlus,
     Minus,
+    MinusMinus,
     Slash,
     Percent,
     Lt,
     Gt,
     Le,
     Ge,
+    Diamond,
     Shl,
     Shr,
     Amp,
@@ -497,11 +500,11 @@ pub fn lex_source(src: str) -> LexerResult {
             i = i + adv
             col = col + adv
             while i < n {
-                // Fast ASCII run inside string literal
+                // Fast ASCII run inside string literal (stop on ", \, $)
                 let ascii_start = i
                 while i < n {
                     let ac = src.byte(i)
-                    if ac >= 32u8 && ac < 128u8 && ac != 34u8 && ac != 92u8 {
+                    if ac >= 32u8 && ac < 128u8 && ac != 34u8 && ac != 92u8 && ac != 36u8 {
                         i = i + 1u64
                     } else {
                         break
@@ -512,7 +515,96 @@ pub fn lex_source(src: str) -> LexerResult {
                     break
                 }
                 let c = src.byte(i)
-                if c == 34u8 {
+                if c == 36u8 && i + 1u64 < n && src.byte(i + 1u64) == 36u8 {
+                    // Escaped literal '$$' (so '$${' does not start interpolation)
+                    i = i + 2u64
+                    col = col + 2u64
+                } else if c == 36u8 && i + 1u64 < n && src.byte(i + 1u64) == 123u8 {
+                    // Interpolated expression ${ ... } — skip nested strings, chars, comments, braces
+                    i = i + 2u64
+                    col = col + 2u64
+                    let interp_depth: u64 = 1u64
+                    while i < n && interp_depth > 0u64 {
+                        let ic = src.byte(i)
+                        if ic == 123u8 {
+                            interp_depth = interp_depth + 1u64
+                            i = i + 1u64
+                            col = col + 1u64
+                        } else if ic == 125u8 {
+                            interp_depth = interp_depth - 1u64
+                            i = i + 1u64
+                            col = col + 1u64
+                        } else if ic == 34u8 {
+                            i = i + 1u64
+                            col = col + 1u64
+                            while i < n {
+                                let sc = src.byte(i)
+                                if sc == 92u8 && i + 1u64 < n {
+                                    if src.byte(i + 1u64) == 10u8 {
+                                        push_line(mut lines, line, line_start, i + 1u64, src)
+                                        i = i + 2u64
+                                        line = line + 1u64
+                                        line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                                        col = 1u64
+                                        line_start = i
+                                    } else {
+                                        i = i + 1u64
+                                        col = col + 1u64
+                                        let sstep = utf8_char_step(src, i, n)
+                                        i = i + sstep
+                                        col = col + 1u64
+                                    }
+                                } else if sc == 34u8 {
+                                    i = i + 1u64
+                                    col = col + 1u64
+                                    break
+                                } else if sc == 10u8 {
+                                    push_line(mut lines, line, line_start, i, src)
+                                    i = i + 1u64
+                                    line = line + 1u64
+                                    line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                                    col = 1u64
+                                    line_start = i
+                                } else if sc == 13u8 {
+                                    i = i + 1u64
+                                } else {
+                                    let sstep = utf8_char_step(src, i, n)
+                                    i = i + sstep
+                                    col = col + 1u64
+                                }
+                            }
+                        } else if ic == 39u8 {
+                            match probe_char_lit_end(src, i, n) {
+                                .Some(end_p) => {
+                                    col = col + (end_p - i)
+                                    i = end_p
+                                },
+                                .None => {
+                                    i = i + 1u64
+                                    col = col + 1u64
+                                },
+                            }
+                        } else if ic == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+                            i = std.text.find_byte_in(src, i + 2u64, n, 10u8)
+                        } else if ic == 10u8 {
+                            push_line(mut lines, line, line_start, i, src)
+                            i = i + 1u64
+                            line = line + 1u64
+                            line_idx_u32 = line_idx_u32.saturating_add(1u32)
+                            col = 1u64
+                            line_start = i
+                        } else if ic == 13u8 {
+                            i = i + 1u64
+                        } else {
+                            let istep = utf8_char_step(src, i, n)
+                            i = i + istep
+                            col = col + 1u64
+                        }
+                    }
+                } else if c == 36u8 {
+                    i = i + 1u64
+                    col = col + 1u64
+                } else if c == 34u8 {
                     i = i + 1u64
                     col = col + 1u64
                     break
@@ -770,10 +862,18 @@ pub fn lex_source(src: str) -> LexerResult {
                 kind = LexKind.Bang
             }
         } else if b == 43u8 {
-            kind = LexKind.Plus
+            if i + 1u64 < n && src.byte(i + 1u64) == 43u8 {
+                kind = LexKind.PlusPlus
+                width = 2u64
+            } else {
+                kind = LexKind.Plus
+            }
         } else if b == 45u8 {
             if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
                 kind = LexKind.Arrow
+                width = 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 45u8 {
+                kind = LexKind.MinusMinus
                 width = 2u64
             } else {
                 kind = LexKind.Minus
@@ -783,7 +883,10 @@ pub fn lex_source(src: str) -> LexerResult {
         } else if b == 37u8 {
             kind = LexKind.Percent
         } else if b == 60u8 {
-            if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 62u8 {
+                kind = LexKind.Diamond
+                width = 2u64
+            } else if i + 1u64 < n && src.byte(i + 1u64) == 61u8 {
                 kind = LexKind.Le
                 width = 2u64
             } else if i + 1u64 < n && src.byte(i + 1u64) == 60u8 {

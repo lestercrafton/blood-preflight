@@ -179,6 +179,8 @@ def test_handshake_and_tools_list(client: McpClient) -> None:
     by_name = {t["name"]: t for t in tools}
     expected_tools = {
         "preflight_audit",
+        "preflight_audit_package",
+        "preflight_sarif",
         "preflight_explain",
         "preflight_compat",
         "preflight_normalize",
@@ -186,6 +188,13 @@ def test_handshake_and_tools_list(client: McpClient) -> None:
     assert set(by_name.keys()) == expected_tools
 
     for name, tool in by_name.items():
+        ann = tool.get("annotations")
+        assert isinstance(ann, dict), f"{name}: missing annotations"
+        assert ann.get("readOnlyHint") is True, f"{name}: readOnlyHint must be True"
+        assert ann.get("destructiveHint") is False, f"{name}: destructiveHint must be False"
+        assert ann.get("idempotentHint") is True, f"{name}: idempotentHint must be True"
+        assert ann.get("openWorldHint") is False, f"{name}: openWorldHint must be False"
+
         schema = tool["inputSchema"]
         assert schema["type"] == "object", f"{name}: schema type must be object"
         assert schema["additionalProperties"] is False, f"{name}: additionalProperties must be False"
@@ -195,7 +204,14 @@ def test_handshake_and_tools_list(client: McpClient) -> None:
 
     assert set(by_name["preflight_audit"]["inputSchema"]["required"]) == {"source"}
     assert set(by_name["preflight_audit"]["inputSchema"]["properties"].keys()) == {
-        "source", "manifest", "target_version", "file"
+        "source", "manifest", "target_version", "file", "mode"
+    }
+    assert set(by_name["preflight_audit_package"]["inputSchema"]["required"]) == {"sources"}
+    assert set(by_name["preflight_audit_package"]["inputSchema"]["properties"].keys()) == {
+        "sources", "manifest", "target_version", "mode"
+    }
+    assert set(by_name["preflight_sarif"]["inputSchema"]["properties"].keys()) == {
+        "source", "sources", "manifest", "target_version", "file", "mode"
     }
     assert set(by_name["preflight_explain"]["inputSchema"]["required"]) == {"text"}
     assert set(by_name["preflight_explain"]["inputSchema"]["properties"].keys()) == {"text", "source"}
@@ -626,6 +642,73 @@ def test_rate_limit_exhaustion() -> None:
         assert_no_leaks(stderr, "rate limit stderr")
 
 
+def test_v020_package_sarif_mode_and_surrogate(client: McpClient) -> None:
+    # 1. mode='compiler' skips style-only semicolon & missing visibility
+    style_src = "namespace cm\nfn helper(x: u64) -> u64 {\n    let y: u64 = x;\n    y\n}\n"
+    is_err, d_comp = parse_tool_result(
+        client.request({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "tools/call",
+            "params": {
+                "name": "preflight_audit",
+                "arguments": {"source": style_src, "mode": "compiler"},
+            },
+        }),
+        901,
+    )
+    assert not is_err and d_comp["ok"] is True and d_comp["findings"] == []
+
+    # 2. preflight_audit_package unions capabilities across files
+    is_err, d_pkg = parse_tool_result(
+        client.request({
+            "jsonrpc": "2.0",
+            "id": 902,
+            "method": "tools/call",
+            "params": {
+                "name": "preflight_audit_package",
+                "arguments": {
+                    "sources": [
+                        {"file": "a.blood", "source": "namespace p\npub fn a() { let _ = std.os.args() }\n"},
+                        {"file": "b.blood", "source": "namespace p\npub fn b(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }\n"},
+                    ],
+                    "manifest": 'Package {\n  name: "p"\n  caps: [.Stdio, .Env]\n}\n',
+                },
+            },
+        }),
+        902,
+    )
+    assert not is_err and d_pkg["ok"] is True and d_pkg["caps_summary"]["unused_caps"] == []
+
+    # 3. preflight_sarif returns OASIS SARIF 2.1.0 envelope
+    is_err, d_sarif = parse_tool_result(
+        client.request({
+            "jsonrpc": "2.0",
+            "id": 903,
+            "method": "tools/call",
+            "params": {
+                "name": "preflight_sarif",
+                "arguments": {
+                    "source": "namespace bad\npub fn f(x: u64) -> u64 { x <> 0u64 }\n",
+                    "file": "bad.blood",
+                },
+            },
+        }),
+        903,
+    )
+    assert not is_err and d_sarif["exit_code"] == 1
+    sarif = d_sarif["sarif"]
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["tool"]["driver"]["name"] == "blood-preflight"
+    assert sarif["runs"][0]["results"][0]["ruleId"] == "TRAP_DIAMOND_NEQ"
+    assert sarif["runs"][0]["invocations"][0]["executionSuccessful"] is True
+
+    # 4. Lone UTF-16 surrogate rejected cleanly at MCP boundary
+    client.send_raw(b'{"jsonrpc":"2.0","id":904,"method":"tools/call","params":{"name":"preflight_audit","arguments":{"source":"\\uD800"}}}\n')
+    resp_surr = client.recv_json()
+    assert "error" in resp_surr and resp_surr["error"]["code"] == -32700
+
+
 def test_no_pycache_created() -> None:
     pycache_dirs = list(REPO_ROOT.rglob("__pycache__"))
     pyc_files = list(REPO_ROOT.rglob("*.pyc"))
@@ -638,11 +721,15 @@ def main() -> int:
     client = McpClient()
     try:
         test_handshake_and_tools_list(client)
-        print("[PASS] handshake + tools/list schema invariants (4 bounded inline tools)")
+        print("[PASS] handshake + tools/list schema invariants & annotations (6 bounded inline tools)")
         tests_passed += 1
 
         test_audit_clean_and_issues(client)
         print("[PASS] preflight_audit clean (exit_code=0, isError=false) & issues (exit_code=1, isError=false)")
+        tests_passed += 1
+
+        test_v020_package_sarif_mode_and_surrogate(client)
+        print("[PASS] v0.2.0 mode='compiler', preflight_audit_package, preflight_sarif 2.1.0 & lone surrogate reject")
         tests_passed += 1
 
         test_explain_with_ansi_and_source(client)

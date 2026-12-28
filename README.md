@@ -1,39 +1,96 @@
-# `blood-preflight` (`v0.1.0`)
+# `blood-preflight` (`v0.2.0`)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Version: v0.1.0](https://img.shields.io/badge/version-v0.1.0-informational.svg)](workspace.blood)
+[![Version: v0.2.0](https://img.shields.io/badge/version-v0.2.0-informational.svg)](workspace.blood)
 [![Blood Toolchain: 0.0.21](https://img.shields.io/badge/blood-0.0.21%20tested%20%7C%200.0.25%20idioms-orange.svg)](workspace.blood)
+[![SARIF: 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-brightgreen.svg)](core/src/sarif.blood)
 
-Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, 18-rule cross-language habit & parse-error hint engine, `package.blood` `caps:`/`deps` auditor, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
+Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, **28-rule** cross-language habit & parse-error hint engine, multi-file `package.blood` `caps:`/`deps` auditor (`audit_package`), **OASIS SARIF 2.1.0** emitter, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Pre-alpha (`v0.1.0`). Compiled, linted, and verified offline against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2 (24H232)` (`arm64`) using `0.0.25`-compatible idioms and grounded in `anomalyco/blood` issues `#4790`, `#4872`, `#4123`, `#5817`, `#7804`, `#952`, and `#1601`.
-
----
-
-## Overview: 4 Engines + Compile-Time Linear State Machine
-
-`blood-preflight` catches Blood ecosystem pitfalls before or alongside `blood check` / `blood lint` / `blood test`, and compresses raw ANSI or multi-version compiler output into a single compact `blood-preflight/v1` JSON schema:
-
-1. **Cross-Language Habit & Parse-Error Hint Engine (`core/src/habits.blood`, `#5817`/`#7804`)**: Single-pass lexer-backed scanner detecting **18** recurring Rust/Python/TypeScript/Go traps (`**`, `async fn`/`await`, `.startsWith`/`.endsWith`, `JSON.stringify`/`JSON.parse`, `String`/`Substring`, `/* */`, `import`/`from`/`use`, `as`, `let mut`, `===`/`!==`, `println!`, `std.collections`, `.iter()`, missing `namespace`, missing `pub`/`priv`, `::`, trailing `;`, bare `Some`/`Ok`/`Err`) while ignoring string literals (`"..."`, `"""..."""`, `r#"..."#`) and `//` line comments.
-2. **Cross-Version `0.0.21 -> 0.0.25` Compatibility Analyzer (`core/src/compat.blood`, `#4790`, `#4872`)**: Detects **9** upgrade breaks (`OLDEST_CHECKOUT_PIN` `< 0.0.23`, `Self`/primitive type definitions, `#4872` triangular pair loops, VM-only `mut t: std.Tape` test signatures, removed `http.Pool`/`FetchRequest`, removed `Mutex.with_try`/`Shared.with_try`, removed `std.meta.value_stack`, custom `Fs` impls missing `nlink`, and `blood lint --json` v0-only consumers missing v1 `findings`).
-3. **Manifest `caps:` & Dependency Auditor (`core/src/caps_audit.blood`, `#952`/`#1601`)**: Cross-checks `package.blood` `caps: [...]` / `test_caps` and `deps` / `test_deps` against `std.sys.*`, `std.os.*`, `std.net.*`, `kv.KvDb`, and ecosystem package references, flagging undeclared capabilities, over-broad unused grants, omitted `caps:`, invalid manifests, duplicate deps, and unlisted packages.
-4. **Normalized JSON Diagnostic Adapter (`core/src/diag_norm.blood`, `#4123`)**: Strips ANSI escapes and compiler telemetry (`work`, `causes`, `answers`, `head`, `roots`), auto-detects raw ANSI text, `blood --json check`, early `ok:false` refusals, `blood lint --json` (v0 `diagnostics` and dual v0+v1 `findings` without double-counting), and `blood test --json`, emitting compact `NormalizedDiagnostic` entries with Blood fix hints and `trap_rule` annotations.
-5. **Compile-Time Linear Audit State Machine (`core/src/linear.blood`)**: Enforces at compile time via linear structs `AuditPermit` and `CheckToken` (with `priv` fields) that every `audit` invocation traverses `Habits -> Compat -> Caps` before `emit_preflight_report` can construct a `PreflightReport`.
+> **Status**: Pre-alpha (`v0.2.0`). Compiled, linted, and verified offline against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
 
 ---
 
-## Compiler & Runtime Compatibility
+## Why `blood-preflight`? Top 5 Economic Value Propositions
 
-- **Verified Blood toolchain**: `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`
-- **Verified host environment**: `macOS 15.8.2 (24H232)` on Apple M3 Max (16 CPUs, 48.0 GiB RAM), `Python 3.13.1` (`python3 -I`), `Node.js v25.4.0`
-- **`0.0.25`-compatible idioms enforced across `core/` and `cli/`**:
-  - Top-of-file `namespace` (`namespace core`, `namespace cli`) and explicit `pub`/`priv` visibility on all items and struct fields, with public accessor methods (`AuditPermit.id`, `CheckToken.stage`, `PreflightError.message`, etc.) for cross-package reads.
-  - No user-defined types named `Self` or root primitives (`u8`..`u64`, `i8`..`i64`, `f32`, `f64`, `bool`, `str`).
-  - No `#4872` triangular pair loops (`for i in 0..n { for j in (i+1)..n { ... } }`).
-  - Release-compatible seeded property tests using `test "name" (seed: u64)` with `let t = std.tape.fresh(seed)` inside the body (passing across both `--engine vm` and `--release` for 256 seeds).
-  - Strict single-pass `std.json.Cursor` parsing on all untrusted JSON inputs (rejecting duplicate keys including `\uXXXX` escapes via `Field.key_str()`, `NaN`/`Infinity`, trailing tokens, unknown fields, nesting depth `> 128`, and `> 1 MiB` payloads).
-  - Overflow-safe integer math (`checked_add`, `checked_mul`, `saturating_add`, `saturating_sub`) and explicit `try { ... } catch` boundaries around live linear values.
-  - Zero `unsafe` blocks and zero unaudited cryptography/TLS (`std.crypto`, `pkg/tls`, `pkg/jwt`, `std.hash` BLAKE3, `std.SecureMap.new()`).
+Designed so developers, CI pipelines, and AI coding agents immediately understand *why* to call it before or alongside `blood check`:
+
+1. **~1,560× faster pre-compiler error gate (`0.035 ms` vs `54.66 ms` warm `blood --json check`, `1,596×` vs `55.81 ms` warm `blood lint --json`)**  
+   Catches **28** recurring foreign-language traps (`9/9` of `anomalyco/blood#5817`, `12/12` zero-ambiguity `#7804` + retired `.copy()`) and **9** `0.0.21 -> 0.0.25` breaks in microseconds — eliminating wasted compiler spawns and costly LLM repair turns.
+2. **52.8%–90.3% LLM context-token cost reduction on compiler diagnostics**  
+   Strips ANSI escapes and compiler telemetry (`work`, `causes`, `answers`, `head`, `roots`) into compact `blood-preflight/v1` JSON with Blood fix hints and `trap_rule` annotations: **52.84% byte / 52.79% BPE-approx token cut** on synthetic logs, **67.26% byte cut** (`1,622 -> 531 B`) on live broken `blood --json check` output, and **90.31% byte cut** (`1,537 -> 149 B`) on live warm `blood --json check` telemetry — plus zero double-counting on dual v0+v1 `blood lint --json`.
+3. **Zero-trust, auto-approvable agent boundary**  
+   Compile-time least privilege (`core/` `caps: []`, zero `unsafe`; `cli/` `caps: [.Stdio, .Env]`) + linear `AuditPermit`/`CheckToken` pipeline (proven by **6/6** negative compiler fixtures), **318/318** cross-layer parity on Nicolas Seriot's `JSONTestSuite` (`188/188` `n_*` rejected, `10/10` lone/inverted UTF-16 `i_*` surrogates rejected, duplicate keys rejected), and MCP `2025-11-25` annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) on all **6** inline-only tools.
+4. **Automated `0.0.21 -> 0.0.25` migration & multi-file least-privilege `caps:` gate**  
+   Flags `OLDEST_CHECKOUT_PIN`, `#4872` triangular pair loops, VM-only `std.Tape` tests, removed `0.0.21` APIs, `Fs` `nlink`, and lint v0/v1 drift. Multi-file `audit_package` unions capability usage across every file in a package — eliminating single-file false positives (`CAPS_OVERBROAD_UNUSED` **`8 -> 0`** across 8 real local Blood packages).
+5. **Universal CI, IDE & Agent interoperability**  
+   One engine serving native Blood CLI, persistent NDJSON `--session` (**26,174 items/s**, **4.59×** Node / **17.40×** Python on the 500-fixture corpus; **52.6 MiB/s** / **1,672.7 files/s** across 112.16 MiB of real upstream Blood source), **OASIS SARIF 2.1.0** (`sarif` / `preflight_sarif` for GitHub Code Scanning & VS Code), **6** stdio MCP tools (`python3 -I mcp_stdio.py`), and a zero-dependency `python3 -I` Agensi skill (`v0.2.0`).
+
+---
+
+## Recognized Benchmarks (`v0.2.0`)
+
+All recognized benchmark outputs are saved in `bench/results/` and reproducible via `make bench-recognized` and `make bench && make recount`.
+
+### 1. Nicolas Seriot's `nst/JSONTestSuite` (`test_parsing`, 318 Vectors)
+
+| Layer | `y_*` Accepted (Policy) | `n_*` Rejected | `i_*` Rejected / Accepted | Cross-Layer Parity |
+|---|---:|---:|---:|---:|
+| `v0.1.0` Blood core (`json_guard.blood`) | `93/95` *(2 dup-key rejected)* | `188/188` (`100%`) | `15` rej / `20` acc | `308/318` *(10 lone surrogates accepted)* |
+| **`v0.2.0` Blood core (`json_guard.blood`)** | **`93/95`** *(2 dup-key rejected)* | **`188/188` (`100%`)** | **`25` rej / `10` acc** | **`318/318` (`100.00%`)** |
+| **`v0.2.0` `mcp_stdio.py`** | **`93/95`** *(2 dup-key rejected)* | **`188/188` (`100%`)** | **`25` rej / `10` acc** | **`318/318` (`100.00%`)** |
+
+- Blood core now enforces RFC 7493 / I-JSON UTF-16 surrogate pair integrity via a SIMD fast-path (`validate_all_json_surrogates` — zero allocations on ASCII JSON, rejecting **17/21** surrogate vectors including all 10 lone/inverted `i_*` vectors that `mcp_stdio.py` rejects).
+- Both layers intentionally reject `y_object_duplicated_key.json` and `y_object_duplicated_key_and_value.json` as an anti-smuggling security policy.
+
+### 2. Upstream `anomalyco/blood@v0.0.25` Wild Corpus (`3,565` Files, `112.16 MiB`)
+
+Scanned statically via `python3 -I bench/bench_wild_blood.py` (`{examples,std,pkg,apps,bench}`):
+
+| Run | Clean Files | Throughput | Hard-Error FPs (`TRAP_BLOCK_COMMENT`, `TRAP_RUST_PATH_SEP`, `TRAP_BARE_SOME_OK`, `TRAP_STRING_TYPE`) | New `v0.2.0` Rule FPs (10 rules) |
+|---|---:|---:|---:|---:|
+| `v0.1.0` `strict` | `2,868 / 3,565` (`80.45%`) | `1,510.4 files/s` (`47.5 MiB/s`) | `31` *(25 `::<T>`, 3 enum/tuple, 2 `${...}`, 1 enum)* | — |
+| **`v0.2.0` `strict`** | **`2,908 / 3,565` (`81.57%`)** | `1,080.6 files/s` (`34.0 MiB/s`) | **`0`** | **`0`** |
+| **`v0.2.0` `compiler`** | **`3,493 / 3,565` (`97.98%`)** | **`1,672.7 files/s` (`52.6 MiB/s`)** | **`0`** | **`0`** |
+
+- **Remaining findings in `mode="compiler"` (72/3,565 files = 2.02%)**: legitimate compatibility/API findings (`52` `COMPAT_TRIANGULAR_PAIR_LOOP`, `28` `COMPAT_FS_IMPL_MISSING_NLINK`, `16` `TRAP_ITER_METHOD` on `SoA.iter()`, `8` `COMPAT_VM_ONLY_TEST_TAPE`, `1` `COMPAT_LINT_JSON_SCHEMA_V0_V1` in `std/ws/api_tests.blood`).
+- **Local `0.0.21` toolchain examples (`16` files)**: `TRAP_SEMICOLON_STMT` FPs dropped **`4 -> 0`** (`15/16` clean; only `examples/idioms.blood:40` legitimately flags `#4872` triangular pair loop).
+- **Local Blood packages (`8` packages across `blood-preflight`, `blood-cassette`, `blood-mcp-http`, `blood-planner`, `blood-outages`)**: `CAPS_OVERBROAD_UNUSED` FPs dropped **`8 -> 0`** switching from single-file `audit` to multi-file `audit_package`.
+- **Two real lexer/rule bugs caught & fixed via wild dogfooding**:
+  - `$$` escape before `{` in Blood strings (`"$${0"` in `regex_tests.blood` / `symbol.blood`) previously leaked quote parity; fixing it eliminated 4 `TRAP_INC_DEC_OP` FPs.
+  - `.includes(.Enum)` in `pkg/proto/gen/breaking.blood` triggered `TRAP_JS_STRING_METHOD`; narrowing `.includes(` to exclude leading-dot enum arguments eliminated 11 FPs.
+
+### 3. Official `anomalyco/blood#5817`, `#7804`, Live `blood 0.0.21` Speedup & Compression
+
+Reproduced via `python3 -I bench/bench_issues_and_compiler.py`:
+
+| Metric | `v0.1.0` | `v0.2.0` | Notes |
+|---|---:|---:|---|
+| **`#5817` syntax habit recall** | `2 / 9` (`22.2%`) | **`9 / 9` (`100.0%`)** | `**`, `<>`, `++`, `[a:b]`, `do..while`, `case X:`, `catch (e)`, `async fn`, `fn(x) { .. }` |
+| **`#7804` + retired `.copy()` recall** | `3 / 12` (`25.0%`) | **`12 / 12` (`100.0%`)** | Zero-ambiguity JS/Python methods & globals (`startsWith`, `endsWith`, `includes`, `indexOf`, `toUpperCase`, `toLowerCase`, `toFixed`, `toString`, `Math.sin`, `parseFloat`, `JSON.stringify`, `.copy()`); intentionally omits colliding `.set`/`.has`/`.delete`/`.join`/`.first`/`.last` |
+| **Preflight vs warm `blood --json check`** | — | **`1,563.6×` faster** | `0.035 ms` median (`--session`) vs `54.66 ms` warm `blood --json check` |
+| **Preflight vs warm `blood lint --json`** | — | **`1,596.6×` faster** | `0.035 ms` median (`--session`) vs `55.81 ms` warm `blood lint --json` |
+| **Live broken `blood --json check` compression** | — | **`67.26%` bytes / `67.24%` tokens** | `1,622 -> 531 B` (`406 -> 133` BPE-approx) |
+| **Live warm `blood --json check` compression** | — | **`90.31%` bytes / `90.13%` tokens** | `1,537 -> 149 B` (`385 -> 38` BPE-approx) |
+| **Live clean `blood lint --json` *(already minimal)*** | — | `66 -> 149 B` (`-125.76%`) | Clean `lint` output omits telemetry, so the normalized envelope is larger |
+| **OASIS SARIF 2.1.0 conformance** | — | **`valid: true` (`0` errors)** | Verified `$schema`, `version: "2.1.0"`, `tool.driver.rules`, `results`, `physicalLocation`, `invocations` |
+
+### 4. 500-Fixture Head-to-Head Recount (`v0.2.0`, `python3 -I bench/recount.py`)
+
+Median across 3 interleaved trials on Apple M3 Max (16 CPUs, 48.0 GiB RAM), `macOS 15.8.2 (24H232)`, `blood 0.0.21`, `Python 3.13.1`, `Node.js v25.4.0`:
+
+| Runner | Wall (ms) | Throughput (items/s) | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| `blood_session` | `19.10` | **`26,174.1`** | `0.0303` | **`0.0156`** | `0.1000` | `0.1234` |
+| `blood_oneshot` | `1,470.83` | `339.9` | `2.8670` | `2.8008` | `4.2528` | `5.4335` |
+| `node_session` | `87.77` | `5,696.7` | `0.1630` | `0.1124` | `0.4270` | `0.9359` |
+| `node_oneshot` | `38,121.04` | `13.1` | `76.1126` | `73.7660` | `97.8424` | `116.1578` |
+| `python_session` | `332.45` | `1,504.0` | `0.6519` | `0.3027` | `3.0306` | `3.1911` |
+| `python_oneshot` | `23,988.99` | `20.8` | `47.8763` | `45.0470` | `62.9025` | `74.6569` |
+
+- `blood_session` is **4.59× faster** in throughput (**7.21×** lower p50) than `node_session`, and **17.40× faster** (**19.40×** lower p50) than `python_session`.
+- **Accuracy (all 6 runners, 3 trials pooled = 1,500 evaluations each)**: `1,050 TP`, `0 FP`, `0 FN`, `450 TN` — **`100.00%` Precision, `100.00%` Recall, `100.00%` F1, `0.00%` FP Rate**.
+- **Synthetic log compression (50 `normalize` logs)**: `48,128 -> 22,695` bytes (**`52.84%`**), `1,359 -> 969` WS tokens (**`28.70%`**), `12,052 -> 5,690` BPE-approx tokens (**`52.79%`**).
 
 ---
 
@@ -42,45 +99,52 @@ Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, 18-rule cross-l
 ```text
 blood-preflight/
 ├── workspace.blood                 # Toolchain "0.0.21", members ["core", "cli"]
-├── Makefile                        # Offline pinned build, test, negative, MCP, bench & recount targets
+├── Makefile                        # Offline build, test, negative, MCP, bench, bench-recognized & recount
 ├── core/                           # caps: [] (zero unsafe, zero I/O)
-│   ├── package.blood
+│   ├── package.blood               # v0.2.0
 │   └── src/
-│       ├── types.blood             # blood-preflight/v1 DTOs, Finding, PreflightReport, PreflightError
+│       ├── types.blood             # blood-preflight/v1 DTOs, PackageSource, AuditPackageInput, PreflightError
 │       ├── linear.blood            # Linear AuditPermit / CheckToken stage machine
-│       ├── lexer.blood             # Single-pass Blood lexer (strings, raw strings, // and /* */ comments)
-│       ├── json_guard.blood        # Strict RFC 8259 Cursor validator & DTO decoder
-│       ├── habits.blood            # 18 cross-language habit trap rules (#5817/#7804)
+│       ├── lexer.blood             # Single-pass Blood lexer ($$, ${...}, raw/block strings, // & /* */)
+│       ├── json_guard.blood        # Strict RFC 8259 / RFC 7493 Cursor validator (surrogates + mode + sources)
+│       ├── habits.blood            # 28 cross-language habit trap rules (#5817/#7804/.copy()) + strict/compiler mode
 │       ├── compat.blood            # 9 0.0.21 -> 0.0.25 compatibility rules (#4790/#4872)
-│       ├── caps_audit.blood        # Manifest caps:/deps & source capability auditor (#952/#1601)
+│       ├── caps_audit.blood        # Single- & multi-file manifest caps:/deps auditor (#952/#1601)
 │       ├── diag_norm.blood         # ANSI & Blood JSON normalizer + trap_rule enrichment (#4123)
-│       ├── engine.blood            # Audit/Compat/Explain/Normalize entrypoints
+│       ├── sarif.blood             # OASIS SARIF 2.1.0 encoder
+│       ├── engine.blood            # Audit/AuditPackage/Sarif/Compat/Explain/Normalize entrypoints
 │       └── core_tests.blood        # Unit & 256-seed property tests
 ├── cli/                            # caps: [.Stdio, .Env]
-│   ├── package.blood
+│   ├── package.blood               # v0.2.0
 │   └── src/
-│       ├── cli.blood               # Bounded 1 MiB one-shot CLI & 4 MiB NDJSON --session loop
+│       ├── cli.blood               # Bounded CLI & persistent NDJSON --session loop
 │       └── cli_tests.blood         # CLI tests under Stdio.Capture & Env.Test
-├── mcp_stdio.py                    # python3 -I stdlib-only stdio MCP bridge over --session
-├── server.json                     # Official MCP Registry manifest (schema 2025-12-11)
+├── mcp_stdio.py                    # python3 -I stdlib-only stdio MCP bridge (6 readOnlyHint tools)
+├── server.json                     # Official MCP Registry manifest (schema 2025-12-11, v0.2.0)
 ├── negative/                       # 6 compile-time rejection fixtures (bench/verify_negative.py)
-├── antigravity/blood-preflight/    # Antigravity plugin.json & mcp_config.json
-├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + zip)
-├── bench/                          # 500-fixture corpus, Python/Node baselines, optimization_notes, recount.py
+├── antigravity/blood-preflight/    # Antigravity plugin.json & mcp_config.json (v0.2.0)
+├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + v0.2.0.zip)
+├── bench/                          # corpus_500, JSONTestSuite/wild-blood/compiler scripts & saved results
 └── LISTINGS.md                     # Ecosystem directory & community submission drafts
 ```
 
 ### Capability & Bridge Boundaries
 
-- **`core/` (`caps: []`, zero `unsafe`)**: Pure computation over in-memory strings and byte slices; cannot perform filesystem, network, stdio, environment, clock, random, database, or FFI operations.
-- **`cli/` (`caps: [.Stdio, .Env]`)**: Only reads stdin (`<= 1 MiB` one-shot, `<= 4 MiB` NDJSON session line with `<= 1 MiB` decoded fields) and CLI args (`std.os.args()` requires `.Env` in `blood 0.0.21`); strictly withholds `.Fs`, `.Net`, `.Process`, `.Clock`, `.Random`, `.Db`, `.Tty`, `.Scheduler`, and `.Ffi`.
-- **`mcp_stdio.py` (`python3 -I`, stdlib only)**: Spawns `./cli/blood-preflight --session` with a `10.0 s` read timeout and automatic respawn, bounds stdin lines at `1,048,576` bytes (`readline(MAX_LINE_BYTES + 1)` + bounded drain), enforces a `60 calls / 10.0 s` sliding-window rate limit, rejects duplicate keys (including `\uXXXX` escapes), `NaN`/`Infinity`, and invalid UTF-8, sanitizes paths/tracebacks/env vars from errors, and exposes **4 strictly inline tools** (`additionalProperties: false`, zero filesystem path arguments): `preflight_audit`, `preflight_explain`, `preflight_compat`, and `preflight_normalize`.
+- **`core/` (`caps: []`, zero `unsafe`)**: Pure computation over in-memory strings and byte slices; zero filesystem, network, stdio, env, clock, random, database, or FFI access.
+- **`cli/` (`caps: [.Stdio, .Env]`)**: Reads stdin (`<= 1 MiB` one-shot, `<= 4 MiB` NDJSON session line with `<= 1 MiB` decoded fields/cumulative package sources) and CLI args; withholds `.Fs`, `.Net`, `.Process`, `.Clock`, `.Random`, `.Db`, `.Tty`, `.Scheduler`, and `.Ffi`.
+- **`mcp_stdio.py` (`python3 -I`, stdlib only)**: Spawns `./cli/blood-preflight --session` with `10.0 s` read timeout and automatic respawn, `1 MiB` line cap, `60 calls / 10.0 s` rate limit, strict RFC 8259 / RFC 7493 JSON validation (duplicate keys incl. `\uXXXX`, `NaN`/`Infinity`, lone UTF-16 surrogates, invalid UTF-8), error sanitization, and **6 strictly inline, read-only annotated tools** (`additionalProperties: false`, zero filesystem path arguments):
+  - `preflight_audit` (supports `mode: "strict" | "compiler"`)
+  - `preflight_audit_package` (multi-file capability union)
+  - `preflight_sarif` (OASIS SARIF 2.1.0 output)
+  - `preflight_explain`
+  - `preflight_compat`
+  - `preflight_normalize`
 
 ---
 
 ## Quickstart
 
-Always pin offline, non-updating toolchain settings when running Blood or Python locally:
+Always pin offline, non-updating toolchain settings:
 
 ```sh
 export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
@@ -89,65 +153,61 @@ export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
 ### Build & Verify (`Makefile`)
 
 ```sh
-make check         # blood --json check
-make lint          # blood lint
-make test          # blood test (54 unit + CLI Stdio.Capture/Env.Test + property tests)
-make test-prop     # blood test --seeds 256 --engine vm && --release (4/4 suites each)
-make build         # blood build cli.main --release --opt 3 -o cli/blood-preflight
-make negative      # 6/6 negative compiler fixtures via python3 -I bench/verify_negative.py
-make test-mcp      # 11 black-box stdio MCP acceptance suites via python3 -I bench/test_mcp.py
-make agensi-check  # Offline python3 -I agensi skill demo + example | verify
-make bench         # 3 fresh interleaved trials on 500-fixture corpus (Blood/Python/Node)
-make recount       # Reproduce accuracy, latency/throughput & token-reduction tables
+make check             # blood --json check
+make lint              # blood lint (0 findings)
+make test              # blood test (63 unit + CLI Stdio.Capture/Env.Test + property tests)
+make test-prop         # blood test --seeds 256 --engine vm && --release (4/4 suites each)
+make build             # blood build cli.main --release --opt 3 -o cli/blood-preflight
+make negative          # 6/6 negative compiler fixtures via python3 -I bench/verify_negative.py
+make test-mcp          # 12/12 black-box stdio MCP acceptance suites
+make agensi-check      # Offline python3 -I agensi skill demo (15/15) + example | verify
+make bench             # 3 fresh interleaved trials on 500-fixture corpus (Blood/Python/Node)
+make bench-recognized  # JSONTestSuite + anomalyco/blood wild corpus + #5817/#7804 + live compiler + SARIF
+make recount           # Reproduce 500-fixture accuracy, latency/throughput & token-reduction tables
 ```
 
 ### CLI Subcommands & Exit Codes (`./cli/blood-preflight`)
 
 | Subcommand | Stdin Input | Exit `0` | Exit `1` | Exit `2` |
 |---|---|---|---|---|
-| `audit` | `{"source":str,"manifest"?:str\|null,"target_version"?:str,"file"?:str}` | `verdict == "clean"` (`ok: true`) | `verdict == "issues"` (`ok: false`) | CLI / size / JSON / schema error |
-| `compat` | `{"source":str,"manifest"?:str\|null,"target_version"?:str,"file"?:str}` | `compatible == true` (`ok: true`) | `compatible == false` (`ok: false`) | CLI / size / JSON / schema error |
-| `explain` | `{"text":str,"source"?:str\|null}` OR raw ANSI/JSON Blood compiler output | `0` diagnostics & `0` findings | Diagnostics or findings present | CLI / size / JSON / schema error |
-| `normalize` | `{"raw":str}` OR raw ANSI/JSON Blood compiler output | `0` diagnostics (`ok: true`) | Diagnostics present (`ok: false`) | CLI / size / JSON / schema error |
-| `--session` | NDJSON `{"op":"audit"\|"compat"\|"explain"\|"normalize"\|"ping", ...}` | Emits 1 JSON line per request (`exit_code: 0\|1\|2`); exits `0` on EOF | — | Malformed/oversize line emits `exit_code: 2` & keeps session alive |
+| `audit` | `{"source":str,"manifest"?:str\|null,"target_version"?:str,"file"?:str,"mode"?:"strict"\|"compiler"}` | `verdict == "clean"` | `verdict == "issues"` | Error |
+| `audit_package` | `{"sources":[{"file":str,"source":str},...],"manifest"?:str\|null,"target_version"?:str,"mode"?:"strict"\|"compiler"}` | `verdict == "clean"` | `verdict == "issues"` | Error |
+| `sarif` | `AuditInput` OR `AuditPackageInput` JSON | `0` findings (SARIF 2.1.0) | Findings present (SARIF 2.1.0) | Error |
+| `compat` | `{"source":str,"manifest"?:str\|null,"target_version"?:str,"file"?:str}` | `compatible == true` | `compatible == false` | Error |
+| `explain` | `{"text":str,"source"?:str\|null}` OR raw ANSI/JSON Blood compiler output | `0` diagnostics & findings | Diagnostics/findings present | Error |
+| `normalize` | `{"raw":str}` OR raw ANSI/JSON Blood compiler output | `0` diagnostics | Diagnostics present | Error |
+| `--session` | NDJSON `{"op":"audit"\|"audit_package"\|"sarif"\|"compat"\|"explain"\|"normalize"\|"ping", ...}` | Emits 1 JSON line per request; exits `0` on EOF | — | Error line; keeps session alive |
 
 Examples:
 
 ```sh
-# 1. One-shot audit
-printf '%s\n' '{"source":"namespace demo\n\npub fn add(a: u64, b: u64) -> u64 {\n    a.saturating_add(b)\n}\n","manifest":"Package {\n    name: \"demo\"\n    caps: []\n}\n","target_version":"0.0.25","file":"demo.blood"}' \
+# 1. Multi-file package audit (unions caps across files)
+printf '%s\n' '{"sources":[{"file":"a.blood","source":"namespace p\npub fn a() { let _ = std.os.args() }\n"},{"file":"b.blood","source":"namespace p\npub fn b(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }\n"}],"manifest":"Package {\n  name: \"p\"\n  caps: [.Stdio, .Env]\n}\n"}' \
+  | ./cli/blood-preflight audit_package
+
+# 2. OASIS SARIF 2.1.0 output for GitHub Code Scanning / VS Code
+printf '%s\n' '{"source":"namespace p\npub fn f(x: u64) -> u64 { x <> 0u64 }\n","file":"p.blood"}' \
+  | ./cli/blood-preflight sarif
+
+# 3. Compiler-mode audit (skips style-only ';' and missing pub/priv)
+printf '%s\n' '{"source":"namespace p\nfn helper(x: u64) -> u64 { let y: u64 = x;\n y }\n","mode":"compiler"}' \
   | ./cli/blood-preflight audit
-
-# 2. Explain raw ANSI compiler error alongside source
-printf '[check] rejected syntax_error: unexpected token `*`\n --> input.blood:3:15\n3 |     let x = 2 ** 8\n' \
-  | ./cli/blood-preflight explain
-
-# 3. Persistent NDJSON --session
-printf '%s\n' '{"op":"ping"}' '{"op":"compat","source":"namespace t\npub fn f(n: u64) { for i in 0u64..n { for j in (i+1u64)..n {} } }","target_version":"0.0.25"}' \
-  | ./cli/blood-preflight --session
 ```
 
 ### Stdio MCP Bridge & Agensi Skill
 
 ```sh
-# Stdio MCP server (4 bounded inline tools, zero filesystem paths)
 PYTHONDONTWRITEBYTECODE=1 python3 -I mcp_stdio.py
-
-# Offline Agensi companion verifier (agensi/blood-preflight-skill-v0.1.0.zip)
 PYTHONDONTWRITEBYTECODE=1 python3 -I agensi/blood-preflight-check/scripts/preflight_verify.py demo
-PYTHONDONTWRITEBYTECODE=1 python3 -I agensi/blood-preflight-check/scripts/preflight_verify.py example \
-  | PYTHONDONTWRITEBYTECODE=1 python3 -I agensi/blood-preflight-check/scripts/preflight_verify.py verify
 ```
-
-Editor MCP configs live in `antigravity/blood-preflight/{plugin.json,mcp_config.json}`, and the MCP Registry manifest (`2025-12-11` schema) lives in `server.json`.
 
 ---
 
 ## Exact Rules & Normalized Schema (`blood-preflight/v1`)
 
-### 1. Cross-Language Habit Rules (`core/src/habits.blood` — 18 Rules)
+### 1. Cross-Language Habit Rules (`core/src/habits.blood` — 28 Rules)
 
-All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"..."#`, `b"..."`, `'...'`) and `//` line comments; `/*` emits `TRAP_BLOCK_COMMENT` once and skips to `*/` without cascading inner traps.
+All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"..."#`, `b"..."`, `'...'`, handling `$$` escapes and nested `${...}` interpolations) and `//` line comments; `/*` emits `TRAP_BLOCK_COMMENT` once without cascading inner traps. Style-only rules marked *(strict)* are suppressed when `mode == "compiler"`.
 
 | # | `rule_id` | Trigger | Replacement Hint |
 |---:|---|---|---|
@@ -155,20 +215,30 @@ All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"...
 | 2 | `TRAP_ASYNC_FN` | `async fn` or standalone `await` | `std.tasks`, `fork`, and `Channel`/`Sink` |
 | 3 | `TRAP_CAMEL_STARTS_ENDS_WITH` | `.startsWith(` or `.endsWith(` | `.starts_with(...)` / `.ends_with(...)` |
 | 4 | `TRAP_JSON_JS_API` | `JSON.stringify` or `JSON.parse` | `std.json.encode`, `std.json.decode<T>`, or `std.json.Cursor` |
-| 5 | `TRAP_STRING_TYPE` | `String`/`Substring` type or constructor (excludes `.String` / `Token.String`) | `str`, `view str`, or `std.bytes.Bytes` |
+| 5 | `TRAP_STRING_TYPE` | `String`/`Substring` type or ctor (exempts `.String` & enum variants) | `str`, `view str`, or `std.bytes.Bytes` |
 | 6 | `TRAP_BLOCK_COMMENT` | `/* ... */` block comment | Use `//` or `///` line comments |
 | 7 | `TRAP_IMPORT_FROM` | Leading `import `, `from ... import`, or `use ...::` | Declare `namespace` and use dot paths (`std.text.trim`) |
 | 8 | `TRAP_AS_CAST` | Standalone `as` cast between expr and type | `.to_u64()`, `.to_i64()`, `.to_u8()`, `.to_f64()`, etc. |
-| 9 | `TRAP_LET_MUT` | `let mut ` binding | Plain `let` (locals are reassignable; `mut` is for borrows) |
+| 9 | `TRAP_LET_MUT` | `let mut ` binding | Plain `let` (`mut` is only for borrows) |
 | 10 | `TRAP_TRIPLE_EQ` | `===` or `!==` | `==` or `!=` |
-| 11 | `TRAP_PRINTLN_MACRO` | `println!`, `eprintln!`, `format!`, or `vec!` | `std.sys.Stdio.eprintln`, `"$x"` interpolation, or `Vec.new()` |
+| 11 | `TRAP_PRINTLN_MACRO` | `println!`, `eprintln!`, `format!`, or `vec!` | `std.sys.Stdio.eprintln`, `"$x"`, or `Vec.new()` |
 | 12 | `TRAP_STD_COLLECTIONS` | `std.collections` or `std::collections` | `@prelude` (`Vec`/`Map`/`Set`) or `std.OrderedMap`/`VecDeque`/`SecureMap` |
 | 13 | `TRAP_ITER_METHOD` | `.iter()`, `.into_iter()`, or `.iter_mut()` | `for x in xs` / `mut xs` / `move xs`, `.map`, `.filter`, `.fold` |
 | 14 | `TRAP_MISSING_NAMESPACE` | Missing top-level `namespace <pkg>` | Add `namespace <pkg>` at top of file |
-| 15 | `TRAP_MISSING_VISIBILITY` | Top-level `fn`/`struct`/`enum`/`trait`/`type`/`const`/`linear` without `pub`/`priv` | Prefix with explicit `pub` or `priv` |
-| 16 | `TRAP_RUST_PATH_SEP` | `::` path separator | Dot paths (`std.Vec`, `Option.Some(x)`) |
-| 17 | `TRAP_SEMICOLON_STMT` | Trailing `;` on statement lines (exempts `[T; N]` and bodyless signatures) | Omit `;` at statement ends |
-| 18 | `TRAP_BARE_SOME_OK` | Bare `Some(`, `Ok(`, `Err(` in expression position (exempts `match`/`is`/`let ... else` patterns) | `.Some(x)` / `.Ok(v)` / `.Err(e)` or `Option.Some(x)` |
+| 15 | `TRAP_MISSING_VISIBILITY` *(strict)* | Top-level `fn`/`struct`/`enum`/`trait`/`type`/`const`/`linear` without `pub`/`priv` | Prefix with explicit `pub` or `priv` |
+| 16 | `TRAP_RUST_PATH_SEP` | `::` path separator (exempts Blood turbofish `::<T>`) | Dot paths (`std.Vec`, `Option.Some(x)`) |
+| 17 | `TRAP_SEMICOLON_STMT` *(strict)* | Trailing `;` on statement lines (exempts `[T; N]`, bodyless sigs, single-line `{ s; }`) | Omit `;` at statement ends |
+| 18 | `TRAP_BARE_SOME_OK` | Bare `Some(`, `Ok(`, `Err(` in expr position (exempts patterns incl. `(Some(x), Some(y)) =>` & enum variants) | `.Some(x)` / `.Ok(v)` / `.Err(e)` or `Option.Some(x)` |
+| 19 | `TRAP_DIAMOND_NEQ` | `<>` inequality operator (`#5817`) | Use `!=` |
+| 20 | `TRAP_INC_DEC_OP` | `++` or `--` operator (`#5817`) | Use `i += 1` or `i -= 1` |
+| 21 | `TRAP_PYTHON_SLICE` | Python slicing `xs[a:b]` (`#5817`, exempts comprehensions/types) | Use `xs[a..b]` |
+| 22 | `TRAP_DO_WHILE` | `do { ... } while` (`#5817`) | Use `loop { ... if !cond { break } }` |
+| 23 | `TRAP_SWITCH_CASE` | `switch (...)` / `case X:` (`#5817`) | Use `match x { Pat => ..., _ => ... }` |
+| 24 | `TRAP_CATCH_PAREN` | `catch (e)` (`#5817`) | Use `catch { Err => ..., _ => ... }` |
+| 25 | `TRAP_ANON_FN_EXPR` | `= fn(...) { ... }` (`#5817`, exempts `:` fn-pointer types) | Use `{ x => ... }` closure syntax |
+| 26 | `TRAP_JS_STRING_METHOD` | `.indexOf`, `.toUpperCase`, `.toLowerCase`, `.toFixed`, `.toString`, `.includes` *(exempts `fn .includes` & `.includes(.Enum)`)* (`#7804`) | `.find()`, `.contains()`, `.to_ascii_uppercase()`, `.to_ascii_lowercase()`, `"$x"` |
+| 27 | `TRAP_JS_MATH_PARSE` | `Math.<fn\|const>`, `parseFloat(`, `parseInt(` (`#7804`) | `std.math.*`, float methods, `std.num.parse_f64` / `parse_i64` |
+| 28 | `TRAP_RETIRED_COPY` | `.copy()` (0-arg, exempts `fn .copy`) | `.clone()` or `.to_owned()` (views) |
 
 ### 2. Cross-Version `0.0.21 -> 0.0.25` Compatibility Rules (`core/src/compat.blood` — 9 Rules)
 
@@ -186,114 +256,20 @@ All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"...
 
 ### 3. Manifest `caps:` & Dependency Audit Rules (`core/src/caps_audit.blood` — 6 Rules)
 
-Checks `Package { ... }` `caps: [...]`, `test_caps`, `deps`, and `test_deps` against `11` capability tokens (`.Fs`, `.Net`, `.Process`, `.Env`, `.Stdio`, `.Tty`, `.Clock`, `.Random`, `.Db`, `.Scheduler`, `.Ffi`) and known Blood ecosystem packages (exempting `test` blocks with `provide { std.sys.MemFs | Stdio.Capture | Stdio.Null | Env.Test | Clock.Fixed | Clock.Test | Random.Fixed | Fs.Empty }` and local bindings):
+Checks `Package { ... }` `caps: [...]`, `test_caps`, `deps`, and `test_deps` against `11` capability tokens (`.Fs`, `.Net`, `.Process`, `.Env`, `.Stdio`, `.Tty`, `.Clock`, `.Random`, `.Db`, `.Scheduler`, `.Ffi`) and known Blood ecosystem packages (both single-file `audit` and multi-file package-wide `audit_package`):
 
 - `CAPS_UNDECLARED` (`error`): source uses a capability not in `declared_caps` (or `test_caps` inside `test`).
-- `CAPS_OVERBROAD_UNUSED` (`warning`): explicit `caps:` grants a capability never referenced in source.
+- `CAPS_OVERBROAD_UNUSED` (`warning`): explicit `caps:` grants a capability never referenced in source (or across any file in `audit_package`).
 - `CAPS_OMITTED` (`warning`): `Package { ... }` omits `caps:` entirely.
 - `CAPS_MANIFEST_INVALID` (`error`): supplied manifest is empty or malformed.
 - `DEPS_UNLISTED_PACKAGE` (`error`): source calls `<pkg>.<Member>` for a known ecosystem package missing from `deps`/`test_deps`.
 - `DEPS_DUPLICATE` (`error`): same package listed in both `deps` and `test_deps`.
 
-### 4. Normalized Diagnostic Schema (`blood-preflight/v1`)
-
-`normalize` and `explain` auto-detect `source_format` (`ansi_text`, `blood_check_json`, `blood_check_refusal`, `blood_lint_v0`, `blood_lint_v1`, `blood_lint_v0_v1` — preferring `findings` without double-counting `diagnostics`, `blood_test_json`, `toolchain_error`, `clean`) and emit compact `NormalizedDiagnostic` records (for `explain`, shown below, `ExplainReport` also includes `source_findings`):
-
-```json
-{
-  "schema_version": "blood-preflight/v1",
-  "ok": false,
-  "exit_code": 1,
-  "source_format": "ansi_text",
-  "count": 1,
-  "errors": 1,
-  "warnings": 0,
-  "diagnostics": [
-    {
-      "stage": "check",
-      "severity": "error",
-      "code": "syntax_error",
-      "file": "input.blood",
-      "line": 3,
-      "col": 15,
-      "symbol": "",
-      "message": "unexpected token `*`",
-      "hint": "Check Blood syntax: use // comments (not /* */), omit trailing ';', use dot paths (not '::'), and parenthesize closures in control-flow headers.",
-      "trap_rule": "TRAP_POW_OP"
-    }
-  ],
-  "source_findings": []
-}
-```
-
 ---
 
-## Optimization & 500-Fixture Benchmark Results
+## Negative Compiler Proofs (`make negative` — `6/6` Rejected)
 
-All numbers below are reproduced offline from `bench/results/trial_{1,2,3}.csv` and `bench/results/environment.json` via `python3 -I bench/recount.py`, and from `bench/optimization_notes.md`:
-
-- **Environment**: Apple M3 Max (16 CPUs, 48.0 GiB RAM), `macOS 15.8.2 (24H232)`, `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`, `Python 3.13.1`, `Node.js v25.4.0`.
-- **Corpus (`bench/fixtures/corpus_500.jsonl`)**: 500 deterministic fixtures (`150` clean Blood files modeled on `blood-cassette`/`blood-mcp-http` idioms + matching `package.blood`, `150` cross-language habit traps across all 18 rules, `100` `0.0.21 -> 0.0.25` compat breaks across all 9 rules, `50` `caps:`/`deps` mismatch fixtures, `50` raw ANSI & bloated `blood --json` diagnostic logs), run across 3 fresh interleaved trials with 5 warmup items per runner.
-
-### 1. Iterative Optimization Pass (`bench/optimization_notes.md`)
-
-1. **Opt 1 (Single-pass `std.json.Cursor` & reusable ANSI buffer)**: Eliminated redundant `probe.next_doc()` / recursive pre-scans in `json_guard.blood` and collapsed 4-pass diagnostic JSON decoding to 1 pass with a single reusable `Bytes` ANSI scratch buffer in `diag_norm.blood`.
-2. **Opt 2 (Pre-sized buffers, SIMD comment scan & zero-copy ASCII `--session`)**: Pre-sized lexer/finding/session `Bytes` and `Vec` buffers, added SIMD `find_byte_in(..., 10u8)` for `//` comments and first-byte `tok_eq` rejection in `lexer.blood`, length-bucketed habit/cap checks (`caps_audit.blood` zero-alloc slice matching), and added a `std.bytes.find_non_ascii` zero-copy `--session` parser in `cli.blood`.
-
-| Workload | Stage | Wall (ms) | Throughput (items/s) | p50 (ms) | p95 (ms) |
-|---|---|---:|---:|---:|---:|
-| Interactive `blood_session` (500 items, median of 3) | Before (Baseline) | `18.53` | `26,987.6` | `0.0168` | `0.0911` |
-| Interactive `blood_session` (500 items, median of 3) | After Opt 1 | `16.61` | `30,095.7` | `0.0155` | `0.0872` |
-| Interactive `blood_session` (500 items, median of 3) | After Opt 2 (Opt bench) | `17.52` | `28,545.4` | `0.0154` | `0.0855` |
-| 5,000-item batched `--session` (CPU isolation) | After Opt 1 | `125.57` | `39,818.2` | — | — |
-| 5,000-item batched `--session` (CPU isolation) | After Opt 2 (Final) | **`89.70` / `89.82`** (best / med) | **`55,741.2` / `55,667.5`** (+40.0% / +39.8%) | — | — |
-
-### 2. Head-to-Head Latency & Throughput (`python3 -I bench/recount.py`, Median Across 3 Trials)
-
-| Runner | Wall (ms) | Throughput (items/s) | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
-|---|---:|---:|---:|---:|---:|---:|
-| `blood_session` | `15.75` | **`31,755.4`** | `0.0242` | **`0.0147`** | `0.0757` | `0.0980` |
-| `blood_oneshot` | `1,298.76` | `385.0` | `2.5306` | `2.4479` | `3.3087` | `3.7174` |
-| `node_session` | `87.87` | `5,690.2` | `0.1623` | `0.1022` | `0.4403` | `1.0425` |
-| `node_oneshot` | `32,108.37` | `15.6` | `64.1276` | `63.8387` | `67.9027` | `70.0513` |
-| `python_session` | `331.51` | `1,508.2` | `0.6487` | `0.2938` | `2.9714` | `3.1404` |
-| `python_oneshot` | `21,521.69` | `23.2` | `42.9207` | `42.6849` | `46.5613` | `48.2810` |
-
-- `blood_session` is **5.58× faster** in throughput (**6.95×** lower p50) than `node_session`, and **21.06× faster** (**19.99×** lower p50) than `python_session`.
-- `blood_oneshot` is **16.59× faster** in throughput (**17.44×** lower p50) than `python_oneshot`, and **24.68× faster** (**26.08×** lower p50) than `node_oneshot`.
-
-### 3. Corpus Accuracy (3 Trials Pooled = 1,500 Evaluations per Runner)
-
-All 6 runners (`blood_session`, `blood_oneshot`, `python_session`, `python_oneshot`, `node_session`, `node_oneshot`) achieved identical accuracy across all 5 categories:
-
-| Category | TP | FP | FN | TN | Precision | Recall | F1 | FP Rate |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `clean` | `0` | `0` | `0` | `450` | `100.00%` | `100.00%` | `100.00%` | `0.00%` |
-| `habits` | `450` | `0` | `0` | `0` | `100.00%` | `100.00%` | `100.00%` | `0.00%` |
-| `compat` | `300` | `0` | `0` | `0` | `100.00%` | `100.00%` | `100.00%` | `0.00%` |
-| `caps` | `150` | `0` | `0` | `0` | `100.00%` | `100.00%` | `100.00%` | `0.00%` |
-| `normalize` | `150` | `0` | `0` | `0` | `100.00%` | `100.00%` | `100.00%` | `0.00%` |
-| **OVERALL** | **`1,050`** | **`0`** | **`0`** | **`450`** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`0.00%`** |
-
-### 4. Diagnostic Size & Approximate Token Reduction (50 `normalize` Logs)
-
-Measured identically across all 6 runners (`BPE-approx` defined as `(len(utf8_bytes) + 3) // 4`):
-
-| Metric | Raw Logs | Compact `blood-preflight/v1` | Reduction |
-|---|---:|---:|---:|
-| **Bytes** | `48,128` | `22,695` | **`52.84%`** |
-| **Whitespace tokens** | `1,359` | `969` | **`28.70%`** |
-| **BPE-approx tokens** | `12,052` | `5,690` | **`52.79%`** |
-
----
-
-## Negative Compiler Proofs & MCP / Agensi Verification
-
-### Negative Compiler Fixtures (`make negative` — `6/6` Rejected)
-
-`python3 -I bench/verify_negative.py` compiles 6 isolated workspaces with `blood --json check` and verifies exact compiler refusals:
-
-| Fixture | Expected & Verified Error Code | Invariant Proven |
+| Fixture | Verified Compiler Error Code | Invariant Proven |
 |---|---|---|
 | `negative/linear_permit_skipped.txt` | `linear_not_consumed` | Cannot drop a linear `AuditPermit` without completing stages |
 | `negative/linear_token_double_use.txt` | `use_after_move` | Cannot double-consume a linear `CheckToken` |
@@ -302,20 +278,15 @@ Measured identically across all 6 runners (`BPE-approx` defined as `(len(utf8_by
 | `negative/immutable_borrow_mut.txt` | `cannot_mutate_immutable_borrow` | Non-`mut` bindings/borrows cannot be mutated |
 | `negative/unhandled_preflight_error.txt` | `unhandled_failure` | Callers cannot ignore `fails { PreflightError }` without handling |
 
-### MCP Bridge & Agensi Skill Checks
-
-- `make test-mcp`: `11/11` black-box acceptance suites pass against `python3 -I mcp_stdio.py` (handshake & 4 inline schemas with `additionalProperties: false`, `preflight_audit`, `preflight_explain`, `preflight_compat`, `preflight_normalize`, strict JSON rejections for duplicate keys / `\u0061` escapes / `NaN` / `Infinity` / invalid UTF-8, `> 1 MiB` line rejection + stream recovery, schema violations, backend error sanitization with zero path/env/traceback leaks, `60/10s` sliding-window rate limit, and zero `__pycache__`/`*.pyc` creation).
-- `make agensi-check`: `python3 -I agensi/blood-preflight-check/scripts/preflight_verify.py` passes `demo` (`14/14` offline checks) and `example | verify` (`exit_code: 0`, `verdict: "clean"`), packaged in `agensi/blood-preflight-skill-v0.1.0.zip`.
-
 ---
 
 ## What This Does Not Prove
 
-- **Static preflight only — does not replace `blood check`, `blood lint`, or `blood test`**: `blood-preflight` performs lexical, manifest, and diagnostic normalization checks over supplied inline text. It does not perform full type inference, borrow/linearity checking, effect/provider resolution, or codegen, and cannot verify runtime behavior or dynamic macro-free semantics across unsubmitted project files.
-- **Compiled only on Blood `0.0.21` locally**: All Blood builds, tests, negative fixtures, and benchmarks were executed against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`. The `0.0.21 -> 0.0.25` rules (`COMPAT_*`) are grounded in `anomalyco/blood` issue specifications and changelogs (`#4790`, `#4872`, `#4123`, etc.) rather than compiled or validated against a live `0.0.25` Blood compiler binary.
-- **Synthetic/idiom-based 500-fixture corpus**: `bench/fixtures/corpus_500.jsonl` consists of deterministically generated fixtures authored from Blood `0.0.21` rules, issue specifications, and `blood-cassette`/`blood-mcp-http` idioms rather than an unbiased external crawl of wild Blood repositories; `100.00%` recall and `0.00%` FP reflect accuracy on that fixture corpus and do not guarantee zero false positives or zero false negatives on arbitrary unseen codebases.
-- **Same-machine stdlib baselines**: `bench/baseline.py` and `bench/baseline.mjs` are stdlib implementations written for comparison on the same Apple M3 Max / macOS 15.8.2 host, and `mcp_stdio.py` / `preflight_verify.py` are stdlib Python wrappers whose security/boundary invariants are tested via black-box suites rather than Blood's compiler-checked `caps:`/`linear` guarantees.
-- **Bounded 1 MiB payloads**: One-shot CLI inputs, decoded `--session` payload fields, and `mcp_stdio.py` lines are capped at `1,048,576` bytes (`4,194,304` bytes for raw `--session` NDJSON wrapper lines); larger files are rejected cleanly rather than buffered unboundedly.
+- **Static preflight only — does not replace `blood check`, `blood lint`, or `blood test`**: `blood-preflight` performs lexical, manifest, SARIF, and diagnostic normalization checks over supplied inline text. It does not perform full type inference, borrow/linearity checking, effect/provider resolution, or codegen.
+- **Compiled only on Blood `0.0.21` locally**: All Blood builds, tests, negative fixtures, and live compiler comparisons ran against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`. While `v0.2.0` statically scanned **3,565** real files from `anomalyco/blood@v0.0.25`, `COMPAT_*` rules were not compiled against a live `0.0.25` compiler binary.
+- **Head-to-head `corpus_500.jsonl` is synthetic/idiom-based**: `100.00%` P/R/F1 and `0.00%` FP on `corpus_500.jsonl` apply to that 500-fixture corpus; wild-code precision is separately reported on `anomalyco/blood@v0.0.25` (`3,565` files).
+- **Clean `blood lint --json` is not shrunk**: A clean `blood lint --json` reply (`66 B`) has no telemetry fields, so wrapping it in `blood-preflight/v1` expands it to `149 B` (`-125.76%`).
+- **Bounded 1 MiB payloads**: One-shot CLI inputs, cumulative `audit_package` sources, and `mcp_stdio.py` lines are capped at `1,048,576` bytes (`4,194,304` bytes for raw `--session` NDJSON wrapper lines).
 
 ---
 

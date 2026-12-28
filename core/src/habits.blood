@@ -230,7 +230,7 @@ priv fn is_bare_ctor_pattern_pos(source: str, tokens: Vec<LexToken>, ctor_idx: u
         }
     }
 
-    // 2. Check forward past matching `)` for `=>` or `if ... =>` (match arm pattern).
+    // 2. Check forward past matching `)` for `=>` or `if ... =>` (match arm pattern, incl. tuples `(Some(x), Some(y)) =>`).
     let n = tokens.len()
     let lp_idx = ctor_idx + 1u64
     if lp_idx >= n || tokens[lp_idx].kind != LexKind.LParen {
@@ -247,23 +247,213 @@ priv fn is_bare_ctor_pattern_pos(source: str, tokens: Vec<LexToken>, ctor_idx: u
     }
     while p < n {
         let t = tokens[p]
-        if t.brace_depth < bd || t.paren_depth < pd {
+        if t.brace_depth < bd {
             break
         }
-        if t.brace_depth == bd && t.paren_depth == pd {
+        if t.brace_depth == bd {
             if t.kind == LexKind.FatArrow {
                 return true
             }
             if t.kind == LexKind.Semi
-                || t.kind == LexKind.Comma
                 || t.kind == LexKind.RBrace
                 || t.kind == LexKind.Eq
                 || t.kind == LexKind.LBrace
             {
                 return false
             }
+            if t.kind == LexKind.Comma && t.paren_depth == 0u32 && pd == 0u32 {
+                return false
+            }
         }
         p = p + 1u64
+    }
+    false
+}
+
+priv fn is_enum_variant_name(
+    tokens: Vec<LexToken>,
+    enum_depth_stack: Vec<u32>,
+    i: u64,
+) -> bool {
+    let tok = tokens[i]
+    if enum_depth_stack.len() == 0u64 || enum_depth_stack[enum_depth_stack.len() - 1u64] != 1u32 {
+        return false
+    }
+    if tok.paren_depth != 0u32 || tok.bracket_depth != 0u32 {
+        return false
+    }
+    if i == 0u64 {
+        return true
+    }
+    let prev = tokens[i - 1u64]
+    prev.kind == LexKind.LBrace || prev.kind == LexKind.Comma || prev.line != tok.line
+}
+
+priv fn is_fn_method_decl_header(source: str, tokens: Vec<LexToken>, member_idx: u64) -> bool {
+    let line = tokens[member_idx].line
+    let k = member_idx
+    while k > 0u64 {
+        k = k - 1u64
+        let prev = tokens[k]
+        if prev.line != line {
+            break
+        }
+        if prev.kind == LexKind.Ident && tok_eq(source, prev, "fn") {
+            return true
+        }
+        if prev.kind == LexKind.Semi || prev.kind == LexKind.LBrace || prev.kind == LexKind.RBrace || prev.kind == LexKind.Eq {
+            break
+        }
+    }
+    false
+}
+
+priv fn is_python_slice_colon(source: str, tokens: Vec<LexToken>, colon_idx: u64) -> bool {
+    let tok = tokens[colon_idx]
+    if tok.bracket_depth == 0u32 {
+        return false
+    }
+    let target_kd = tok.bracket_depth
+    let target_bd = tok.brace_depth
+    // Find enclosing '[' at bracket_depth == target_kd - 1
+    let open_idx: Option<u64> = .None
+    let k = colon_idx
+    while k > 0u64 {
+        k = k - 1u64
+        let pt = tokens[k]
+        if pt.brace_depth < target_bd {
+            return false
+        }
+        if pt.kind == LexKind.LBracket && pt.bracket_depth == target_kd - 1u32 && pt.brace_depth == target_bd {
+            open_idx = .Some(k)
+            break
+        }
+    }
+    let lb_idx = match open_idx {
+        .Some(v) => v,
+        .None => return false,
+    }
+    // Must be indexing an expression (not a type annotation, let, struct literal, array literal)
+    if lb_idx == 0u64 {
+        return false
+    }
+    let before = tokens[lb_idx - 1u64]
+    if before.kind == LexKind.Colon
+        || before.kind == LexKind.Eq
+        || before.kind == LexKind.Arrow
+        || before.kind == LexKind.Lt
+        || before.kind == LexKind.Comma
+        || before.kind == LexKind.LParen
+        || before.kind == LexKind.LBrace
+        || before.kind == LexKind.LBracket
+        || before.kind == LexKind.Semi
+    {
+        return false
+    }
+    if !is_expr_end_for_as(source, before) {
+        return false
+    }
+    // Find matching ']' and reject comprehensions / type-annotated bindings inside [...]
+    let n = tokens.len()
+    let p = lb_idx + 1u64
+    let close_idx: Option<u64> = .None
+    while p < n {
+        let pt = tokens[p]
+        if pt.brace_depth < target_bd {
+            return false
+        }
+        if pt.kind == LexKind.RBracket && pt.bracket_depth == target_kd - 1u32 && pt.brace_depth == target_bd {
+            close_idx = .Some(p)
+            break
+        }
+        if pt.bracket_depth == target_kd && pt.kind == LexKind.Ident && (tok_eq(source, pt, "for") || tok_eq(source, pt, "in")) {
+            return false
+        }
+        p = p + 1u64
+    }
+    let rb_idx = match close_idx {
+        .Some(v) => v,
+        .None => return false,
+    }
+    // Reject if a type name sits directly before ':' inside a struct/array pattern,
+    // allow typical slice forms: `[a:b]`, `[:b]`, `[a:]`, `[a:b:c]`
+    // Require only simple tokens inside [...] (Ident, Number, +, -, *, /, (, ), :, _)
+    let q = lb_idx + 1u64
+    while q < rb_idx {
+        let qt = tokens[q]
+        if qt.bracket_depth == target_kd {
+            if qt.kind == LexKind.StrLit || qt.kind == LexKind.Semi || qt.kind == LexKind.FatArrow || qt.kind == LexKind.Eq {
+                return false
+            }
+        }
+        q = q + 1u64
+    }
+    // Must not be a struct-type attribute or trait bound; require bracketed slice right after identifier/index/call
+    if lb_idx + 1u64 == colon_idx && colon_idx + 1u64 == rb_idx {
+        return false
+    }
+    true
+}
+
+priv fn is_math_member(source: str, member: LexToken) -> bool {
+    let mlen = member.end.saturating_sub(member.start)
+    if mlen == 1u64 {
+        return tok_eq(source, member, "E")
+    }
+    if mlen == 2u64 {
+        return tok_eq(source, member, "PI")
+    }
+    if mlen == 3u64 {
+        return tok_eq(source, member, "sin")
+            || tok_eq(source, member, "cos")
+            || tok_eq(source, member, "tan")
+            || tok_eq(source, member, "abs")
+            || tok_eq(source, member, "pow")
+            || tok_eq(source, member, "max")
+            || tok_eq(source, member, "min")
+            || tok_eq(source, member, "log")
+            || tok_eq(source, member, "exp")
+    }
+    if mlen == 4u64 {
+        return tok_eq(source, member, "ceil") || tok_eq(source, member, "sqrt")
+    }
+    if mlen == 5u64 {
+        return tok_eq(source, member, "floor") || tok_eq(source, member, "round")
+    }
+    false
+}
+
+priv fn is_anon_fn_expr_body(source: str, tokens: Vec<LexToken>, lp_idx: u64) -> bool {
+    let n = tokens.len()
+    let lp_pd = tokens[lp_idx].paren_depth
+    let p = lp_idx + 1u64
+    let rp_idx: Option<u64> = .None
+    while p < n {
+        if tokens[p].kind == LexKind.RParen && tokens[p].paren_depth == lp_pd {
+            rp_idx = .Some(p)
+            break
+        }
+        p = p + 1u64
+    }
+    let after_rp = match rp_idx {
+        .Some(v) => v + 1u64,
+        .None => return false,
+    }
+    let bd = tokens[lp_idx].brace_depth
+    while after_rp < n {
+        let t = tokens[after_rp]
+        if t.brace_depth < bd {
+            return false
+        }
+        if t.brace_depth == bd && t.paren_depth == lp_pd {
+            if t.kind == LexKind.LBrace {
+                return true
+            }
+            if t.kind == LexKind.Semi || t.kind == LexKind.Comma || t.kind == LexKind.RParen || t.kind == LexKind.Eq {
+                return false
+            }
+        }
+        after_rp = after_rp + 1u64
     }
     false
 }
@@ -414,6 +604,7 @@ priv fn scan_habits_internal(
     lex: LexerResult,
     file_name: str,
     is_snippet: bool,
+    strict_style: bool,
     mut findings: Vec<Finding>,
 ) -> u64 {
     let start_count = findings.len()
@@ -536,23 +727,76 @@ priv fn scan_habits_internal(
             continue
         }
 
-        // Rule 16: TRAP_RUST_PATH_SEP (::)
+        // Rule 16: TRAP_RUST_PATH_SEP (::) — exempt Blood turbofish `::<T>`
         if tok.kind == LexKind.ColonColon {
+            let is_turbofish = i + 1u64 < n_toks && lex.tokens[i + 1u64].kind == LexKind.Lt
+            if !is_turbofish {
+                push_habit(
+                    "TRAP_RUST_PATH_SEP",
+                    "error",
+                    tok,
+                    file_name,
+                    source,
+                    lex,
+                    "Rust path separator '::' is invalid in Blood",
+                    "Blood uses dot paths ('std.Vec', 'Option.Some(x)'), never '::'.",
+                    mut findings,
+                )
+            }
+            continue
+        }
+
+        // Rule 19: TRAP_DIAMOND_NEQ (<>)
+        if tok.kind == LexKind.Diamond {
             push_habit(
-                "TRAP_RUST_PATH_SEP",
+                "TRAP_DIAMOND_NEQ",
                 "error",
                 tok,
                 file_name,
                 source,
                 lex,
-                "Rust path separator '::' is invalid in Blood",
-                "Blood uses dot paths ('std.Vec', 'Option.Some(x)'), never '::'.",
+                "SQL/VB inequality operator '<>' is invalid in Blood",
+                "Use '!=' instead of '<>'.",
                 mut findings,
             )
             continue
         }
 
-        // Rule 3 & Rule 13: .startsWith( / .endsWith( and .iter() / .into_iter() / .iter_mut()
+        // Rule 20: TRAP_INC_DEC_OP (++, --)
+        if tok.kind == LexKind.PlusPlus || tok.kind == LexKind.MinusMinus {
+            push_habit(
+                "TRAP_INC_DEC_OP",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "Increment/decrement operator '++' / '--' does not exist in Blood",
+                "Blood has no '++' or '--'; use 'i += 1' or 'i -= 1'.",
+                mut findings,
+            )
+            continue
+        }
+
+        // Rule 21: TRAP_PYTHON_SLICE (xs[a:b])
+        if tok.kind == LexKind.Colon && tok.bracket_depth > 0u32 {
+            if is_python_slice_colon(source, lex.tokens, i) {
+                push_habit(
+                    "TRAP_PYTHON_SLICE",
+                    "error",
+                    tok,
+                    file_name,
+                    source,
+                    lex,
+                    "Python-style ':' slicing is invalid in Blood",
+                    "Blood slice ranges use '..' (e.g., 'xs[a..b]'), not Python ':' slicing.",
+                    mut findings,
+                )
+            }
+            continue
+        }
+
+        // Rule 3, 13, 26, 28: dot-member checks
         if tok.kind == LexKind.Dot && i + 2u64 < n_toks {
             let member = lex.tokens[i + 1u64]
             let lp = lex.tokens[i + 2u64]
@@ -588,32 +832,77 @@ priv fn scan_habits_internal(
                     )
                     continue
                 }
-            }
-        }
-
-        // Rule 17: TRAP_SEMICOLON_STMT
-        if tok.kind == LexKind.Semi && tok.bracket_depth == 0u32 {
-            let in_exec = if is_snippet {
-                !is_snippet_decl_semi(source, lex.tokens, i)
-            } else {
-                brace_exec_stack.len() > 0u64 && brace_exec_stack[brace_exec_stack.len() - 1u64] == 1u32
-            }
-            if in_exec {
-                let is_trailing = i + 1u64 >= n_toks
-                    || lex.tokens[i + 1u64].line != tok.line
-                    || lex.tokens[i + 1u64].kind == LexKind.RBrace
-                if is_trailing && !is_while_empty_block_semi(source, lex.tokens, i) {
+                if tok_eq(source, member, "indexOf")
+                    || tok_eq(source, member, "toUpperCase")
+                    || tok_eq(source, member, "toLowerCase")
+                    || tok_eq(source, member, "toFixed")
+                    || tok_eq(source, member, "toString")
+                    || (tok_eq(source, member, "includes")
+                        && !is_fn_method_decl_header(source, lex.tokens, i + 1u64)
+                        && (i + 3u64 >= n_toks || lex.tokens[i + 3u64].kind != LexKind.Dot))
+                {
                     push_habit(
-                        "TRAP_SEMICOLON_STMT",
+                        "TRAP_JS_STRING_METHOD",
                         "error",
-                        tok,
+                        member,
                         file_name,
                         source,
                         lex,
-                        "Trailing ';' on statement inside Blood body",
-                        "Blood omits ';' at statement ends.",
+                        "JavaScript string/value method does not exist in Blood",
+                        "Use Blood equivalents: .find(), .contains(), .to_ascii_uppercase(), .to_ascii_lowercase(), or \"$$x\" / std.fmt.",
                         mut findings,
                     )
+                    continue
+                }
+                if tok_eq(source, member, "copy")
+                    && i + 3u64 < n_toks
+                    && lex.tokens[i + 3u64].kind == LexKind.RParen
+                    && !is_fn_method_decl_header(source, lex.tokens, i + 1u64)
+                {
+                    push_habit(
+                        "TRAP_RETIRED_COPY",
+                        "error",
+                        member,
+                        file_name,
+                        source,
+                        lex,
+                        "'.copy()' is retired in Blood",
+                        "'.copy()' is retired; use '.clone()' or '.to_owned()' (views).",
+                        mut findings,
+                    )
+                    continue
+                }
+            }
+        }
+
+        // Rule 17: TRAP_SEMICOLON_STMT (skipped in mode="compiler"; exempt single-line `{ stmt; }`)
+        if tok.kind == LexKind.Semi && tok.bracket_depth == 0u32 {
+            if strict_style {
+                let in_exec = if is_snippet {
+                    !is_snippet_decl_semi(source, lex.tokens, i)
+                } else {
+                    brace_exec_stack.len() > 0u64 && brace_exec_stack[brace_exec_stack.len() - 1u64] == 1u32
+                }
+                if in_exec {
+                    let same_line_rbrace = i + 1u64 < n_toks
+                        && lex.tokens[i + 1u64].kind == LexKind.RBrace
+                        && lex.tokens[i + 1u64].line == tok.line
+                    let is_trailing = i + 1u64 >= n_toks
+                        || lex.tokens[i + 1u64].line != tok.line
+                        || lex.tokens[i + 1u64].kind == LexKind.RBrace
+                    if is_trailing && !same_line_rbrace && !is_while_empty_block_semi(source, lex.tokens, i) {
+                        push_habit(
+                            "TRAP_SEMICOLON_STMT",
+                            "error",
+                            tok,
+                            file_name,
+                            source,
+                            lex,
+                            "Trailing ';' on statement inside Blood body",
+                            "Blood omits ';' at statement ends.",
+                            mut findings,
+                        )
+                    }
                 }
             }
             continue
@@ -623,7 +912,7 @@ priv fn scan_habits_internal(
             continue
         }
         let tlen = tok.end.saturating_sub(tok.start)
-        if tlen < 2u64 || tlen > 9u64 {
+        if tlen < 2u64 || tlen > 10u64 {
             continue
         }
 
@@ -690,13 +979,8 @@ priv fn scan_habits_internal(
         // Rule 5: TRAP_STRING_TYPE (`String` / `Substring`)
         if (tlen == 6u64 && tok_eq(source, tok, "String")) || (tlen == 9u64 && tok_eq(source, tok, "Substring")) {
             let prev_is_dot = i > 0u64 && lex.tokens[i - 1u64].kind == LexKind.Dot
-            let in_enum_variant_name = enum_depth_stack.len() > 0u64
-                && enum_depth_stack[enum_depth_stack.len() - 1u64] == 1u32
-                && tok.paren_depth == 0u32
-                && tok.bracket_depth == 0u32
-                && i > 0u64
-                && (lex.tokens[i - 1u64].kind == LexKind.LBrace || lex.tokens[i - 1u64].kind == LexKind.Comma)
-            if !prev_is_dot && !in_enum_variant_name && is_string_type_trigger(source, lex.tokens, i) {
+            let in_ev = is_enum_variant_name(lex.tokens, enum_depth_stack, i)
+            if !prev_is_dot && !in_ev && is_string_type_trigger(source, lex.tokens, i) {
                 push_habit(
                     "TRAP_STRING_TYPE",
                     "error",
@@ -889,6 +1173,194 @@ priv fn scan_habits_internal(
             }
         }
 
+        // Rule 22: TRAP_DO_WHILE (`do { ... } while`)
+        if tlen == 2u64
+            && tok_eq(source, tok, "do")
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 1u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.LBrace
+        {
+            let target_bd = lex.tokens[i + 1u64].brace_depth
+            let p = i + 2u64
+            while p < n_toks {
+                if lex.tokens[p].kind == LexKind.RBrace && lex.tokens[p].brace_depth == target_bd {
+                    if p + 1u64 < n_toks
+                        && lex.tokens[p + 1u64].kind == LexKind.Ident
+                        && tok_eq(source, lex.tokens[p + 1u64], "while")
+                    {
+                        push_habit(
+                            "TRAP_DO_WHILE",
+                            "error",
+                            tok,
+                            file_name,
+                            source,
+                            lex,
+                            "'do { ... } while' loops do not exist in Blood",
+                            "Blood has no 'do ... while'; use 'loop { ... if !cond { break } }'.",
+                            mut findings,
+                        )
+                    }
+                    break
+                }
+                p = p + 1u64
+            }
+            continue
+        }
+
+        // Rule 23: TRAP_SWITCH_CASE (`switch (...)` / `switch x {`, `case pat:` in exec block)
+        if tlen == 6u64
+            && tok_eq(source, tok, "switch")
+            && (i == 0u64 || (lex.tokens[i - 1u64].kind != LexKind.Dot && !(lex.tokens[i - 1u64].kind == LexKind.Ident && tok_eq(source, lex.tokens[i - 1u64], "fn"))))
+            && i + 1u64 < n_toks
+        {
+            let nxt = lex.tokens[i + 1u64]
+            let is_sw = nxt.kind == LexKind.LParen
+                || ((nxt.kind == LexKind.Ident || nxt.kind == LexKind.Number || nxt.kind == LexKind.StrLit)
+                    && line_has_tok_kind(lex.tokens, i + 1u64, tok.line, LexKind.LBrace))
+            if is_sw {
+                push_habit(
+                    "TRAP_SWITCH_CASE",
+                    "error",
+                    tok,
+                    file_name,
+                    source,
+                    lex,
+                    "'switch' statements do not exist in Blood",
+                    "Blood uses 'match x { Pat => ..., _ => ... }', not 'switch' / 'case X:'.",
+                    mut findings,
+                )
+                continue
+            }
+        }
+        if tlen == 4u64
+            && tok_eq(source, tok, "case")
+            && ((is_snippet && i == 0u64)
+                || (brace_exec_stack.len() > 0u64 && brace_exec_stack[brace_exec_stack.len() - 1u64] == 1u32))
+            && (i == 0u64
+                || lex.tokens[i - 1u64].line != tok.line
+                || lex.tokens[i - 1u64].kind == LexKind.LBrace
+                || lex.tokens[i - 1u64].kind == LexKind.Semi)
+            && i + 2u64 < n_toks
+        {
+            let has_single_colon = line_has_tok_kind(lex.tokens, i + 1u64, tok.line, LexKind.Colon)
+                && !line_has_tok_kind(lex.tokens, i + 1u64, tok.line, LexKind.ColonColon)
+            if has_single_colon {
+                push_habit(
+                    "TRAP_SWITCH_CASE",
+                    "error",
+                    tok,
+                    file_name,
+                    source,
+                    lex,
+                    "'case X:' arm is invalid in Blood",
+                    "Blood uses 'match x { Pat => ..., _ => ... }', not 'switch' / 'case X:'.",
+                    mut findings,
+                )
+                continue
+            }
+        }
+
+        // Rule 24: TRAP_CATCH_PAREN (`catch (e)`)
+        if tlen == 5u64
+            && tok_eq(source, tok, "catch")
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot)
+            && i + 1u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.LParen
+        {
+            push_habit(
+                "TRAP_CATCH_PAREN",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'catch (e)' syntax is invalid in Blood",
+                "Blood 'catch' takes match arms in braces: 'catch { Err => ..., _ => ... }', not 'catch (e)'.",
+                mut findings,
+            )
+            continue
+        }
+
+        // Rule 25: TRAP_ANON_FN_EXPR (`= fn(...) { ... }`)
+        if tlen == 2u64
+            && tok_eq(source, tok, "fn")
+            && i > 0u64
+            && i + 1u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.LParen
+        {
+            let prev = lex.tokens[i - 1u64]
+            let prev_ok = prev.kind == LexKind.Eq
+                || prev.kind == LexKind.LParen
+                || prev.kind == LexKind.Comma
+                || prev.kind == LexKind.Arrow
+                || prev.kind == LexKind.FatArrow
+                || prev.kind == LexKind.LBracket
+                || (prev.kind == LexKind.Ident && tok_eq(source, prev, "return"))
+            if prev_ok && is_anon_fn_expr_body(source, lex.tokens, i + 1u64) {
+                push_habit(
+                    "TRAP_ANON_FN_EXPR",
+                    "error",
+                    tok,
+                    file_name,
+                    source,
+                    lex,
+                    "Anonymous 'fn(...)' closure expression is invalid in Blood",
+                    "Closures in Blood use '{ x => ... }'; 'fn' only starts named functions.",
+                    mut findings,
+                )
+                continue
+            }
+        }
+
+        // Rule 27: TRAP_JS_MATH_PARSE (`Math.<fn|const>` or `parseFloat(` / `parseInt(`)
+        if tlen == 4u64
+            && tok_eq(source, tok, "Math")
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && (i == 0u64
+                || (lex.tokens[i - 1u64].kind != LexKind.Dot
+                    && !(lex.tokens[i - 1u64].kind == LexKind.Ident
+                        && (tok_eq(source, lex.tokens[i - 1u64], "fn")
+                            || tok_eq(source, lex.tokens[i - 1u64], "struct")
+                            || tok_eq(source, lex.tokens[i - 1u64], "enum")
+                            || tok_eq(source, lex.tokens[i - 1u64], "type")))))
+            && is_math_member(source, lex.tokens[i + 2u64])
+        {
+            push_habit(
+                "TRAP_JS_MATH_PARSE",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "JavaScript 'Math.*' API does not exist in Blood",
+                "Use 'std.math.*' or float methods (e.g., x.sin(), x.sqrt()) instead of JS 'Math.*'.",
+                mut findings,
+            )
+            continue
+        }
+        if ((tlen == 10u64 && tok_eq(source, tok, "parseFloat")) || (tlen == 8u64 && tok_eq(source, tok, "parseInt")))
+            && i + 1u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.LParen
+            && (i == 0u64
+                || (lex.tokens[i - 1u64].kind != LexKind.Dot
+                    && !(lex.tokens[i - 1u64].kind == LexKind.Ident && tok_eq(source, lex.tokens[i - 1u64], "fn"))))
+        {
+            push_habit(
+                "TRAP_JS_MATH_PARSE",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "JavaScript 'parseFloat' / 'parseInt' does not exist in Blood",
+                "Use 'std.num.parse_f64' / 'std.num.parse_i64' instead of JS 'parseFloat' / 'parseInt'.",
+                mut findings,
+            )
+            continue
+        }
+
         // Rule 18: TRAP_BARE_SOME_OK (`Some(`, `Ok(`, `Err(` in expr position)
         if ((tlen == 4u64 && tok_eq(source, tok, "Some"))
             || (tlen == 2u64 && tok_eq(source, tok, "Ok"))
@@ -901,15 +1373,10 @@ priv fn scan_habits_internal(
             let prev_is_fn = i > 0u64
                 && lex.tokens[i - 1u64].kind == LexKind.Ident
                 && tok_eq(source, lex.tokens[i - 1u64], "fn")
-            let in_enum_variant_name = enum_depth_stack.len() > 0u64
-                && enum_depth_stack[enum_depth_stack.len() - 1u64] == 1u32
-                && tok.paren_depth == 0u32
-                && tok.bracket_depth == 0u32
-                && i > 0u64
-                && (lex.tokens[i - 1u64].kind == LexKind.LBrace || lex.tokens[i - 1u64].kind == LexKind.Comma)
+            let in_ev = is_enum_variant_name(lex.tokens, enum_depth_stack, i)
             if !prev_is_dot_or_cc
                 && !prev_is_fn
-                && !in_enum_variant_name
+                && !in_ev
                 && !is_bare_ctor_pattern_pos(source, lex.tokens, i)
             {
                 push_habit(
@@ -927,8 +1394,9 @@ priv fn scan_habits_internal(
             }
         }
 
-        // Rule 15: TRAP_MISSING_VISIBILITY (top-level brace_depth 0 items lacking pub/priv)
-        if !is_snippet
+        // Rule 15: TRAP_MISSING_VISIBILITY (top-level brace_depth 0 items lacking pub/priv; skipped in mode="compiler")
+        if strict_style
+            && !is_snippet
             && !is_manifest
             && tok.brace_depth == 0u32
             && tok.paren_depth == 0u32
@@ -1004,13 +1472,23 @@ priv fn scan_habits_internal(
     findings.len().saturating_sub(start_count)
 }
 
+pub fn scan_habits_with_mode(
+    source: str,
+    lex: LexerResult,
+    file_name: str,
+    strict_style: bool,
+    mut findings: Vec<Finding>,
+) -> u64 {
+    scan_habits_internal(source, lex, file_name, false, strict_style, mut findings)
+}
+
 pub fn scan_habits(
     source: str,
     lex: LexerResult,
     file_name: str,
     mut findings: Vec<Finding>,
 ) -> u64 {
-    scan_habits_internal(source, lex, file_name, false, mut findings)
+    scan_habits_internal(source, lex, file_name, false, true, mut findings)
 }
 
 pub fn match_snippet_trap(snippet: str) -> Option<str> {
@@ -1019,7 +1497,7 @@ pub fn match_snippet_trap(snippet: str) -> Option<str> {
     }
     let lex = lex_source(snippet)
     let tmp: Vec<Finding> = Vec.with_capacity(4u64)
-    let count = scan_habits_internal(snippet, lex, "snippet.blood", true, mut tmp)
+    let count = scan_habits_internal(snippet, lex, "snippet.blood", true, true, mut tmp)
     if count > 0u64 && tmp.len() > 0u64 {
         .Some(tmp[0u64].rule_id.clone())
     } else {

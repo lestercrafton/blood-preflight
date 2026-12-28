@@ -1,12 +1,14 @@
 {
   "name": "blood-preflight",
   "displayName": "Blood Preflight",
-  "version": "0.1.0",
-  "description": "Cross-version (0.0.21 -> 0.0.25) Blood compatibility checker, package.blood caps/deps auditor, cross-language habit trap detector, and normalized JSON diagnostic adapter.",
+  "version": "0.2.0",
+  "description": "Cross-version (0.0.21 -> 0.0.25) Blood compatibility checker, multi-file package.blood caps/deps auditor, 28-rule habit trap detector, OASIS SARIF 2.1.0 emitter, and normalized JSON diagnostic adapter.",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/lestercrafton/blood-preflight",
   "suggestedPrompts": [
-    "Audit this Blood source file and package.blood manifest for cross-language traps, 0.0.25 compatibility breaks, and capability mismatches",
+    "Audit this Blood source file and package.blood manifest for 28 cross-language traps, 0.0.25 compatibility breaks, and capability mismatches",
+    "Run a multi-file package audit over these Blood files and their shared package.blood manifest",
+    "Export OASIS SARIF 2.1.0 diagnostics for these Blood source files",
     "Explain this raw ANSI Blood compiler diagnostic and identify any foreign-language trap rule",
     "Check this Blood code for 0.0.21 to 0.0.25 migration breaking changes",
     "Normalize this blood --json check or blood lint --json output into compact blood-preflight/v1 JSON"
