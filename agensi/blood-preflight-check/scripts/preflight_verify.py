@@ -9,7 +9,7 @@ import re
 import sys
 from typing import Any
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SCHEMA_VERSION = "blood-preflight/v1"
 DEFAULT_TARGET_VERSION = "0.0.25"
 MAX_INPUT_BYTES = 1_048_576

@@ -1,10 +1,10 @@
 ---
 name: blood-preflight-check
-version: 0.3.0
+version: 0.4.0
 description: Audit Blood source and package.blood manifests offline for 28 cross-language habit traps (#5817/#7804/.copy()), 9 0.0.21-to-0.0.25 compatibility breaks, capability/dependency mismatches, and ANSI/JSON compiler diagnostics.
 ---
 
-# Preflight-check Blood source, manifests, and diagnostics (`v0.3.0`)
+# Preflight-check Blood source, manifests, and diagnostics (`v0.4.0`)
 
 Use this free offline companion to `blood-preflight` before running `blood check`, `blood build`, or upgrading from Blood `0.0.21` to `0.0.25`. It checks **supplied inline source, manifest text, and compiler diagnostic strings** without reading files from disk, spawning compilers, or making network calls.
 

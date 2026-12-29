@@ -815,10 +815,9 @@ priv fn scan_habits_internal(
                     )
                     continue
                 }
-                if tok_eq(source, member, "iter")
-                    || tok_eq(source, member, "into_iter")
-                    || tok_eq(source, member, "iter_mut")
-                {
+                let is_iter = tok_eq(source, member, "iter")
+                let is_bad_iter = tok_eq(source, member, "into_iter") || tok_eq(source, member, "iter_mut")
+                if is_bad_iter || (is_iter && strict_style) {
                     push_habit(
                         "TRAP_ITER_METHOD",
                         "error",
@@ -826,8 +825,8 @@ priv fn scan_habits_internal(
                         file_name,
                         source,
                         lex,
-                        "Rust iterator method '.iter()' / '.into_iter()' / '.iter_mut()' does not exist in Blood",
-                        "Blood Vec/Map have no .iter(); use 'for x in xs', 'for x in mut xs', 'for x in move xs', .map, .filter, .fold, or .for_each.",
+                        "Rust iterator method '.iter()' / '.into_iter()' / '.iter_mut()' does not exist on Blood Vec/Map",
+                        "Blood Vec/Map have no .iter() (only SoA has .iter(), so mode='compiler' allows .iter()); use 'for x in xs', 'for x in mut xs', 'for x in move xs', .map, .filter, .fold, or .for_each.",
                         mut findings,
                     )
                     continue

@@ -1,7 +1,7 @@
 {
   "name": "blood-preflight",
   "displayName": "Blood Preflight",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Cross-version (0.0.21 -> 0.0.25) Blood compatibility checker, multi-file package.blood caps/deps auditor, 28-rule habit trap detector, OASIS SARIF 2.1.0 emitter, and normalized JSON diagnostic adapter.",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/lestercrafton/blood-preflight",

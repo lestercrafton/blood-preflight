@@ -1,13 +1,13 @@
-# `blood-preflight` (`v0.3.0`)
+# `blood-preflight` (`v0.4.0`)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Version: v0.3.0](https://img.shields.io/badge/version-v0.3.0-informational.svg)](workspace.blood)
+[![Version: v0.4.0](https://img.shields.io/badge/version-v0.4.0-informational.svg)](workspace.blood)
 [![Blood Toolchain: 0.0.25](https://img.shields.io/badge/blood-0.0.25%20verified-orange.svg)](workspace.blood)
 [![SARIF: 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-brightgreen.svg)](core/src/sarif.blood)
 
 Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, **28-rule** cross-language habit & parse-error hint engine, multi-file `package.blood` `caps:`/`deps` auditor (`audit_package`), **OASIS SARIF 2.1.0** emitter, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Pre-alpha (`v0.3.0`). Compiled, linted, and verified live offline against `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
+> **Status**: Pre-alpha (`v0.4.0`). Compiled, linted, and verified live offline against `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
 
 ---
 
@@ -53,7 +53,7 @@ Scanned statically via `python3 -I bench/bench_wild_blood.py` (`{examples,std,pk
 | **`v0.2.0` `strict`** | **`2,908 / 3,565` (`81.57%`)** | `1,080.6 files/s` (`34.0 MiB/s`) | **`0`** | **`0`** |
 | **`v0.2.0` `compiler`** | **`3,493 / 3,565` (`97.98%`)** | **`1,672.7 files/s` (`52.6 MiB/s`)** | **`0`** | **`0`** |
 
-- **Remaining findings in `mode="compiler"` (72/3,565 files = 2.02%)**: legitimate compatibility/API findings (`52` `COMPAT_TRIANGULAR_PAIR_LOOP`, `28` `COMPAT_FS_IMPL_MISSING_NLINK`, `16` `TRAP_ITER_METHOD` on `SoA.iter()`, `8` `COMPAT_VM_ONLY_TEST_TAPE`, `1` `COMPAT_LINT_JSON_SCHEMA_V0_V1` in `std/ws/api_tests.blood`).
+- **Remaining findings in `mode="compiler"` (69–72/3,565 files; `v0.4.0` eliminates the 16 `SoA.iter()` FPs)**: legitimate compatibility/API findings (`52` `COMPAT_TRIANGULAR_PAIR_LOOP`, `28` `COMPAT_FS_IMPL_MISSING_NLINK`, `8` `COMPAT_VM_ONLY_TEST_TAPE`, `1` `COMPAT_LINT_JSON_SCHEMA_V0_V1` in `std/ws/api_tests.blood`). In `v0.4.0`, `mode="compiler"` allows `.iter()` (valid on `SoA.iter()`), eliminating all `16` `TRAP_ITER_METHOD` FPs from `v0.2.0`/`v0.3.0` while keeping `.into_iter()`/`.iter_mut()` flagged in both modes and `.iter()` flagged in `mode="strict"`. (Note: upstream `anomalyco/blood@v0.0.25` was not re-cloned locally for this release, so the exact post-fix clean-file count is verified by unit test against `Particle.SoA.iter()` rather than re-running the 3,565-file scan.)
 - **Local `0.0.21` toolchain examples (`16` files)**: `TRAP_SEMICOLON_STMT` FPs dropped **`4 -> 0`** (`15/16` clean; only `examples/idioms.blood:40` legitimately flags `#4872` triangular pair loop).
 - **Local Blood packages (`8` packages across `blood-preflight`, `blood-cassette`, `blood-mcp-http`, `blood-planner`, `blood-outages`)**: `CAPS_OVERBROAD_UNUSED` FPs dropped **`8 -> 0`** switching from single-file `audit` to multi-file `audit_package`.
 - **Two real lexer/rule bugs caught & fixed via wild dogfooding**:
@@ -101,7 +101,7 @@ blood-preflight/
 ├── workspace.blood                 # Toolchain "0.0.25", members ["core", "cli"]
 ├── Makefile                        # Offline build, test, negative, MCP, bench, bench-recognized & recount
 ├── core/                           # caps: [] (zero unsafe, zero I/O)
-│   ├── package.blood               # v0.3.0
+│   ├── package.blood               # v0.4.0
 │   └── src/
 │       ├── types.blood             # blood-preflight/v1 DTOs, PackageSource, AuditPackageInput, PreflightError
 │       ├── linear.blood            # Linear AuditPermit / CheckToken stage machine
@@ -115,7 +115,7 @@ blood-preflight/
 │       ├── engine.blood            # Audit/AuditPackage/Sarif/Compat/Explain/Normalize entrypoints
 │       └── core_tests.blood        # Unit & 256-seed property tests
 ├── cli/                            # caps: [.Stdio, .Env]
-│   ├── package.blood               # v0.3.0
+│   ├── package.blood               # v0.4.0
 │   └── src/
 │       ├── cli.blood               # Bounded CLI & persistent NDJSON --session loop
 │       └── cli_tests.blood         # CLI tests under Stdio.Capture & Env.Test
@@ -123,7 +123,7 @@ blood-preflight/
 ├── server.json                     # Official MCP Registry manifest (schema 2025-12-11, v0.2.0)
 ├── negative/                       # 6 compile-time rejection fixtures (bench/verify_negative.py)
 ├── antigravity/blood-preflight/    # Antigravity plugin.json & mcp_config.json (v0.2.0)
-├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + v0.3.0.zip)
+├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + v0.4.0.zip)
 ├── bench/                          # corpus_500, JSONTestSuite/wild-blood/compiler scripts & saved results
 └── LISTINGS.md                     # Ecosystem directory & community submission drafts
 ```

@@ -319,6 +319,31 @@ test "habits rule 12 TRAP_STD_COLLECTIONS" {
 
 test "habits rule 13 TRAP_ITER_METHOD" {
     assert_has_habit("namespace p\npub fn f(xs: Vec<u64>) -> u64 {\n    xs.iter().count()\n}\n", "TRAP_ITER_METHOD")
+    // In compiler mode, .iter() is permitted (valid on SoA.iter()), while .into_iter() / .iter_mut() stay flagged.
+    let soa_compiler = run_audit_input(AuditInput {
+        source: "namespace p\npub fn f(ps: Particle.SoA) -> u64 {\n    let it = ps.iter()\n    0u64\n}\n",
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "soa.blood",
+        mode: "compiler",
+    }, 213u64)?
+    assert soa_compiler.ok
+    let into_compiler = run_audit_input(AuditInput {
+        source: "namespace p\npub fn f(xs: Vec<u64>) -> u64 {\n    let it = xs.into_iter()\n    0u64\n}\n",
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "into.blood",
+        mode: "compiler",
+    }, 214u64)?
+    assert !into_compiler.ok
+    let mut_compiler = run_audit_input(AuditInput {
+        source: "namespace p\npub fn f(xs: Vec<u64>) -> u64 {\n    let it = xs.iter_mut()\n    0u64\n}\n",
+        manifest: .None,
+        target_version: DEFAULT_TARGET_VERSION,
+        file: "mut.blood",
+        mode: "compiler",
+    }, 215u64)?
+    assert !mut_compiler.ok
 }
 
 test "habits rule 14 TRAP_MISSING_NAMESPACE" {
