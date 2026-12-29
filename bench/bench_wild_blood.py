@@ -15,16 +15,16 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BLOOD_BIN = REPO_ROOT / "cli" / "blood-preflight"
 DEFAULT_OUT = REPO_ROOT / "bench" / "results" / "wild_blood_v0.2.0.json"
-TOOLCHAIN_EXAMPLES = Path("/Users/lestercrafton/.blood/toolchains/v0.0.21/share/skill/examples")
+TOOLCHAIN_EXAMPLES = Path.home() / ".blood" / "toolchains" / "v0.0.25" / "share" / "skill" / "examples"
 LOCAL_PACKAGES = [
     REPO_ROOT / "core",
     REPO_ROOT / "cli",
-    Path("/Users/lestercrafton/.gemini/antigravity/scratch/blood-cassette/core"),
-    Path("/Users/lestercrafton/.gemini/antigravity/scratch/blood-cassette/cli"),
-    Path("/Users/lestercrafton/.gemini/antigravity/scratch/blood-mcp-http/core"),
-    Path("/Users/lestercrafton/.gemini/antigravity/scratch/blood-mcp-http/cli"),
-    Path("/Users/lestercrafton/aplaceforagents/blood-planner/core"),
-    Path("/Users/lestercrafton/aplaceforagents/blood-outages/core"),
+    REPO_ROOT.parent / "blood-cassette" / "core",
+    REPO_ROOT.parent / "blood-cassette" / "cli",
+    REPO_ROOT.parent / "blood-mcp-http" / "core",
+    REPO_ROOT.parent / "blood-mcp-http" / "cli",
+    Path.home() / "aplaceforagents" / "blood-planner" / "core",
+    Path.home() / "aplaceforagents" / "blood-outages" / "core",
 ]
 
 

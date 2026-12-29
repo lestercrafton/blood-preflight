@@ -1,13 +1,13 @@
-# `blood-preflight` (`v0.2.0`)
+# `blood-preflight` (`v0.3.0`)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Version: v0.2.0](https://img.shields.io/badge/version-v0.2.0-informational.svg)](workspace.blood)
-[![Blood Toolchain: 0.0.21](https://img.shields.io/badge/blood-0.0.21%20tested%20%7C%200.0.25%20idioms-orange.svg)](workspace.blood)
+[![Version: v0.3.0](https://img.shields.io/badge/version-v0.3.0-informational.svg)](workspace.blood)
+[![Blood Toolchain: 0.0.25](https://img.shields.io/badge/blood-0.0.25%20verified-orange.svg)](workspace.blood)
 [![SARIF: 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-brightgreen.svg)](core/src/sarif.blood)
 
 Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, **28-rule** cross-language habit & parse-error hint engine, multi-file `package.blood` `caps:`/`deps` auditor (`audit_package`), **OASIS SARIF 2.1.0** emitter, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Pre-alpha (`v0.2.0`). Compiled, linted, and verified offline against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
+> **Status**: Pre-alpha (`v0.3.0`). Compiled, linted, and verified live offline against `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
 
 ---
 
@@ -98,10 +98,10 @@ Median across 3 interleaved trials on Apple M3 Max (16 CPUs, 48.0 GiB RAM), `mac
 
 ```text
 blood-preflight/
-├── workspace.blood                 # Toolchain "0.0.21", members ["core", "cli"]
+├── workspace.blood                 # Toolchain "0.0.25", members ["core", "cli"]
 ├── Makefile                        # Offline build, test, negative, MCP, bench, bench-recognized & recount
 ├── core/                           # caps: [] (zero unsafe, zero I/O)
-│   ├── package.blood               # v0.2.0
+│   ├── package.blood               # v0.3.0
 │   └── src/
 │       ├── types.blood             # blood-preflight/v1 DTOs, PackageSource, AuditPackageInput, PreflightError
 │       ├── linear.blood            # Linear AuditPermit / CheckToken stage machine
@@ -115,7 +115,7 @@ blood-preflight/
 │       ├── engine.blood            # Audit/AuditPackage/Sarif/Compat/Explain/Normalize entrypoints
 │       └── core_tests.blood        # Unit & 256-seed property tests
 ├── cli/                            # caps: [.Stdio, .Env]
-│   ├── package.blood               # v0.2.0
+│   ├── package.blood               # v0.3.0
 │   └── src/
 │       ├── cli.blood               # Bounded CLI & persistent NDJSON --session loop
 │       └── cli_tests.blood         # CLI tests under Stdio.Capture & Env.Test
@@ -123,7 +123,7 @@ blood-preflight/
 ├── server.json                     # Official MCP Registry manifest (schema 2025-12-11, v0.2.0)
 ├── negative/                       # 6 compile-time rejection fixtures (bench/verify_negative.py)
 ├── antigravity/blood-preflight/    # Antigravity plugin.json & mcp_config.json (v0.2.0)
-├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + v0.2.0.zip)
+├── agensi/                         # Offline python3 -I skill bundle (SKILL.md + preflight_verify.py + v0.3.0.zip)
 ├── bench/                          # corpus_500, JSONTestSuite/wild-blood/compiler scripts & saved results
 └── LISTINGS.md                     # Ecosystem directory & community submission drafts
 ```
@@ -283,7 +283,7 @@ Checks `Package { ... }` `caps: [...]`, `test_caps`, `deps`, and `test_deps` aga
 ## What This Does Not Prove
 
 - **Static preflight only — does not replace `blood check`, `blood lint`, or `blood test`**: `blood-preflight` performs lexical, manifest, SARIF, and diagnostic normalization checks over supplied inline text. It does not perform full type inference, borrow/linearity checking, effect/provider resolution, or codegen.
-- **Compiled only on Blood `0.0.21` locally**: All Blood builds, tests, negative fixtures, and live compiler comparisons ran against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`. While `v0.2.0` statically scanned **3,565** real files from `anomalyco/blood@v0.0.25`, `COMPAT_*` rules were not compiled against a live `0.0.25` compiler binary.
+- **Compiled live on Blood `0.0.25`**: Compiled, linted, and tested live against `blood 0.0.25 (store vintage #e480e909)` (upstream `v0.0.26` is newer and not yet adopted). Historical `v0.2.0` wild-corpus/speedup tables above were recorded against `blood 0.0.21` and `anomalyco/blood@v0.0.25`.
 - **Head-to-head `corpus_500.jsonl` is synthetic/idiom-based**: `100.00%` P/R/F1 and `0.00%` FP on `corpus_500.jsonl` apply to that 500-fixture corpus; wild-code precision is separately reported on `anomalyco/blood@v0.0.25` (`3,565` files).
 - **Clean `blood lint --json` is not shrunk**: A clean `blood lint --json` reply (`66 B`) has no telemetry fields, so wrapping it in `blood-preflight/v1` expands it to `149 B` (`-125.76%`).
 - **Bounded 1 MiB payloads**: One-shot CLI inputs, cumulative `audit_package` sources, and `mcp_stdio.py` lines are capped at `1,048,576` bytes (`4,194,304` bytes for raw `--session` NDJSON wrapper lines).

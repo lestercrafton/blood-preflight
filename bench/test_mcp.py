@@ -520,7 +520,7 @@ def test_schema_violations_and_errors(client: McpClient) -> None:
                 "name": "preflight_audit",
                 "arguments": {
                     "source": CLEAN_BLOOD_SOURCE,
-                    "path": "/Users/lestercrafton/.ssh/id_rsa",
+                    "path": "/nonexistent/test/.ssh/id_rsa",
                 },
             },
         ),
@@ -576,7 +576,7 @@ def test_schema_violations_and_errors(client: McpClient) -> None:
 
 
 def test_backend_unavailable_no_path_leak() -> None:
-    client = McpClient(extra_env={"BLOOD_PREFLIGHT_BIN": "/Users/lestercrafton/missing/blood-preflight"})
+    client = McpClient(extra_env={"BLOOD_PREFLIGHT_BIN": "/nonexistent/missing/blood-preflight"})
     try:
         resp = client.request(
             {

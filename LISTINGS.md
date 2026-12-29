@@ -1,6 +1,6 @@
-# Ecosystem Listings & Submission Copy (`blood-preflight v0.2.0`)
+# Ecosystem Listings & Submission Copy (`blood-preflight v0.3.0`)
 
-> **Local-only staging kit**: Synced with `v0.2.0` recognized benchmarks (`nst/JSONTestSuite`, `anomalyco/blood@v0.0.25` 3,565-file corpus, `#5817`/`#7804`, live `blood 0.0.21` compiler speedup & compression, OASIS SARIF 2.1.0) and `python3 -I bench/recount.py`. Verified locally against `blood 0.0.21 (#6a1e4800, store vintage #84dcf744)`.
+> **Local-only staging kit**: Verified live on `blood 0.0.25 (store vintage #e480e909)`. Synced with `v0.2.0` recognized benchmarks (`nst/JSONTestSuite`, `anomalyco/blood@v0.0.25` 3,565-file corpus, `#5817`/`#7804`, historical `blood 0.0.21` compiler speedup & compression, OASIS SARIF 2.1.0) and `python3 -I bench/recount.py`.
 
 ## Top 5 Economic Value Points (Agent-Readable Summary)
 
@@ -17,7 +17,7 @@
 - **Name**: `io.github.lestercrafton/blood-preflight`
 - **Title**: `Blood Preflight`
 - **Description**: `Blood 0.0.21->0.0.25 preflight: 28 traps, caps audit, SARIF 2.1.0 & log normalizer.`
-- **Version**: `0.2.0`
+- **Version**: `0.3.0`
 - **Repository**: `https://github.com/lestercrafton/blood-preflight` (`source: "github"`)
 
 ```sh
@@ -28,10 +28,10 @@ mcp-publisher publish
 
 ---
 
-## 2. Agensi Upload (`agensi/blood-preflight-skill-v0.2.0.zip` — Manual Upload)
+## 2. Agensi Upload (`agensi/blood-preflight-skill-v0.3.0.zip` — Manual Upload)
 
-- **Title**: `blood-preflight-check` (`v0.2.0`)
-- **Archive**: `agensi/blood-preflight-skill-v0.2.0.zip`
+- **Title**: `blood-preflight-check` (`v0.3.0`)
+- **Archive**: `agensi/blood-preflight-skill-v0.3.0.zip`
 - **Short Description**:
   Offline `python3 -I` Blood preflight checker: 28 cross-language habit traps (`9/9` `#5817`, `#7804`, `.copy()`), 9 `0.0.21 -> 0.0.25` compat breaks, `package.blood` `caps:`/`deps` audit, ANSI/JSON diagnostic normalization, and strict RFC 8259 / RFC 7493 JSON validation (`15/15` demo checks).
 - **Top 5 Commercially Viable Uses**:

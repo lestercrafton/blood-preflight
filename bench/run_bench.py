@@ -257,7 +257,7 @@ def collect_environment(trials: int, corpus_size: int) -> dict[str, Any]:
 
     env = make_env()
     blood_ver = subprocess.run(
-        ["/Users/lestercrafton/.blood/bin/blood", "--version"],
+        [os.environ.get("BLOOD_BIN", os.path.expanduser("~/.blood/bin/blood")), "--version"],
         capture_output=True,
         text=True,
         env=env,

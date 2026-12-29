@@ -15,7 +15,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BLOOD_PREFLIGHT = REPO_ROOT / "cli" / "blood-preflight"
-BLOOD_COMPILER = Path("/Users/lestercrafton/.blood/bin/blood")
+BLOOD_COMPILER = Path.home() / ".blood" / "bin" / "blood"
 DEFAULT_OUT = REPO_ROOT / "bench" / "results" / "compiler_and_issues_v0.2.0.json"
 
 ENV = {
