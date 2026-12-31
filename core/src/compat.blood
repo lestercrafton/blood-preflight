@@ -40,7 +40,7 @@ priv fn parse_semver_triple(v: str) -> Option<(u64, u64, u64)> {
     .Some((parts[0u64], parts[1u64], parts[2u64]))
 }
 
-priv fn is_version_ge_0_0_23(target_version: str) -> bool {
+priv fn is_version_ge(target_version: str, req_maj: u64, req_min: u64, req_patch: u64) -> bool {
     let tv = if target_version.len() == 0u64 {
         DEFAULT_TARGET_VERSION
     } else {
@@ -48,10 +48,100 @@ priv fn is_version_ge_0_0_23(target_version: str) -> bool {
     }
     match parse_semver_triple(tv) {
         .Some((maj, min, patch)) => {
-            maj > 0u64 || (maj == 0u64 && min > 0u64) || (maj == 0u64 && min == 0u64 && patch >= 23u64)
+            if maj != req_maj {
+                maj > req_maj
+            } else if min != req_min {
+                min > req_min
+            } else {
+                patch >= req_patch
+            }
         },
-        .None => true,
+        .None => false,
     }
+}
+
+priv fn is_version_ge_0_0_23(target_version: str) -> bool {
+    is_version_ge(target_version, 0u64, 0u64, 23u64)
+}
+
+priv fn is_all_caps_const_name(source: str, tok: LexToken) -> bool {
+    if tok.kind != LexKind.Ident {
+        return false
+    }
+    let len = tok.end.saturating_sub(tok.start)
+    if len < 2u64 {
+        return false
+    }
+    let first = source.byte(tok.start)
+    if first < 65u8 || first > 90u8 {
+        return false
+    }
+    for k in (tok.start + 1u64)..tok.end {
+        let b = source.byte(k)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_matching_rbrace(tokens: Vec<LexToken>, lb_idx: u64) -> Option<u64> {
+    let n = tokens.len()
+    let bd = tokens[lb_idx].brace_depth
+    let p = lb_idx + 1u64
+    while p < n {
+        let t = tokens[p]
+        if t.kind == LexKind.RBrace && t.brace_depth == bd {
+            return .Some(p)
+        }
+        if t.brace_depth < bd {
+            return .None
+        }
+        p = p + 1u64
+    }
+    .None
+}
+
+priv fn is_pattern_lbrace(source: str, tokens: Vec<LexToken>, lb_idx: u64, rb_idx: u64) -> bool {
+    let n = tokens.len()
+    let bd = tokens[lb_idx].brace_depth
+    // 1. Check forward for `=>` (match/catch arm pattern) before `;` or outer `{`/`}`
+    let fp = rb_idx + 1u64
+    let steps: u64 = 0u64
+    while fp < n && steps < 24u64 {
+        let ft = tokens[fp]
+        if ft.brace_depth == bd {
+            if ft.kind == LexKind.FatArrow {
+                return true
+            }
+            if ft.kind == LexKind.Semi || ft.kind == LexKind.Comma || ft.kind == LexKind.LBrace || ft.kind == LexKind.RBrace || ft.kind == LexKind.Eq {
+                break
+            }
+        } else if ft.brace_depth < bd {
+            break
+        }
+        fp = fp + 1u64
+        steps = steps + 1u64
+    }
+    // 2. Check backward for `let` (without intervening `=`) or `is` pattern header
+    let bp = lb_idx
+    let bsteps: u64 = 0u64
+    while bp > 0u64 && bsteps < 10u64 {
+        bp = bp - 1u64
+        bsteps = bsteps + 1u64
+        let bt = tokens[bp]
+        if bt.brace_depth != bd {
+            break
+        }
+        if bt.kind == LexKind.Semi || bt.kind == LexKind.Eq || bt.kind == LexKind.FatArrow || bt.kind == LexKind.LBrace || bt.kind == LexKind.RBrace {
+            break
+        }
+        if bt.kind == LexKind.Ident && (tok_eq(source, bt, "is") || tok_eq(source, bt, "let")) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn unquote_str_tok(src: str, tok: LexToken) -> str {
@@ -73,6 +163,12 @@ priv fn check_old_toolchain_pin(
     if !is_version_ge_0_0_23(target_version) {
         return
     }
+    let min_patch: u64 = if is_version_ge(target_version, 0u64, 0u64, 26u64) {
+        26u64
+    } else {
+        23u64
+    }
+    let target_label = if min_patch >= 26u64 { "0.0.26+" } else { "0.0.25" }
     let m = match manifest_opt {
         .Some(ms) => ms,
         .None => return,
@@ -95,7 +191,7 @@ priv fn check_old_toolchain_pin(
             let ver_str = unquote_str_tok(m, t2)
             match parse_semver_triple(ver_str) {
                 .Some((maj, min, patch)) => {
-                    if maj == 0u64 && min == 0u64 && patch < 23u64 {
+                    if maj == 0u64 && min == 0u64 && patch < min_patch {
                         let snip = token_line_snippet(m, mlex, t0)
                         findings.push(make_finding(
                             "COMPAT_OLD_TOOLCHAIN_PIN",
@@ -105,8 +201,8 @@ priv fn check_old_toolchain_pin(
                             t0.line,
                             t0.col,
                             snip,
-                            "Manifest toolchain pin '${ver_str}' is rejected by Blood 0.0.25 (OLDEST_CHECKOUT_PIN >= 0.0.23)",
-                            "Update toolchain pin for 0.0.25 (OLDEST_CHECKOUT_PIN rejects < 0.0.23 pins); run 'blood toolchain use 0.0.25' when upgrading.",
+                            "Manifest toolchain pin '${ver_str}' is rejected by Blood ${target_label} (OLDEST_CHECKOUT_PIN >= 0.0.${min_patch})",
+                            "Update toolchain pin to at least 0.0.${min_patch}; run 'blood toolchain use 0.0.${min_patch}' when upgrading.",
                         ))
                     }
                 },
@@ -448,6 +544,9 @@ pub fn scan_compat(
 
     let n_toks = lex.tokens.len()
 
+    let check_026 = is_version_ge(target_version, 0u64, 0u64, 26u64)
+    let check_028 = is_version_ge(target_version, 0u64, 0u64, 28u64)
+
     // Stack for Rule 3: COMPAT_TRIANGULAR_PAIR_LOOP
     let for_vars: Vec<str> = Vec.new()
     let for_depths: Vec<u32> = Vec.new()
@@ -464,6 +563,40 @@ pub fn scan_compat(
             }
             i = i + 1u64
             continue
+        }
+
+        // Rule 10 (0.0.26+, #7118): COMPAT_026_SHORTHAND_CONST_PATTERN
+        if check_026 && tok.kind == LexKind.LBrace {
+            match find_matching_rbrace(lex.tokens, i) {
+                .Some(rb_idx) => {
+                    if is_pattern_lbrace(source, lex.tokens, i, rb_idx) {
+                        let inner_depth = tok.brace_depth + 1u32
+                        let k = i + 1u64
+                        while k < rb_idx {
+                            let kt = lex.tokens[k]
+                            if kt.brace_depth == inner_depth && is_all_caps_const_name(source, kt) {
+                                let prev_ok = lex.tokens[k - 1u64].kind == LexKind.LBrace || lex.tokens[k - 1u64].kind == LexKind.Comma
+                                let next_ok = lex.tokens[k + 1u64].kind == LexKind.RBrace || lex.tokens[k + 1u64].kind == LexKind.Comma
+                                if prev_ok && next_ok {
+                                    push_compat(
+                                        "COMPAT_026_SHORTHAND_CONST_PATTERN",
+                                        "warning",
+                                        kt,
+                                        file_name,
+                                        source,
+                                        lex,
+                                        "Shorthand pattern '{ CONST }' silently binds a local variable in Blood 0.0.26+ (#7118)",
+                                        "Write '{ CONST: CONST }' to match a constant or unit variant, or rename to lowercase if binding intentionally.",
+                                        mut findings,
+                                    )
+                                }
+                            }
+                            k = k + 1u64
+                        }
+                    }
+                },
+                .None => {},
+            }
         }
 
         // Rule 6: `.with_try(`
@@ -705,6 +838,54 @@ pub fn scan_compat(
             } else {
                 i = i + 3u64
             }
+            continue
+        }
+
+        // Rule 11 (0.0.26+, #8654): COMPAT_026_BYTES_WRITER_REMOVED (`bytes.Writer`)
+        if check_026
+            && tok_eq(source, tok, "bytes")
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot || (i >= 2u64 && lex.tokens[i - 2u64].kind == LexKind.Ident && tok_eq(source, lex.tokens[i - 2u64], "std")))
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 2u64], "Writer")
+        {
+            push_compat(
+                "COMPAT_026_BYTES_WRITER_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'bytes.Writer' was removed in Blood 0.0.26 (#8654)",
+                "Replace bytes.Writer with Vec<u8> or std.bytes.Bytes.",
+                mut findings,
+            )
+            i = i + 3u64
+            continue
+        }
+
+        // Rule 12 (0.0.28+, #12067): COMPAT_028_OPENSSL_PKG_REMOVED (`crypto.openssl` / `tls.openssl`)
+        if check_028
+            && (tok_eq(source, tok, "crypto") || tok_eq(source, tok, "tls"))
+            && (i == 0u64 || lex.tokens[i - 1u64].kind != LexKind.Dot || (i >= 2u64 && lex.tokens[i - 2u64].kind == LexKind.Ident && tok_eq(source, lex.tokens[i - 2u64], "std")))
+            && i + 2u64 < n_toks
+            && lex.tokens[i + 1u64].kind == LexKind.Dot
+            && lex.tokens[i + 2u64].kind == LexKind.Ident
+            && tok_eq(source, lex.tokens[i + 2u64], "openssl")
+        {
+            push_compat(
+                "COMPAT_028_OPENSSL_PKG_REMOVED",
+                "error",
+                tok,
+                file_name,
+                source,
+                lex,
+                "'openssl' backend was removed in Blood 0.0.28 (#12067)",
+                "Remove crypto.openssl / tls.openssl references; use pure-Blood backends or terminate TLS at your reverse proxy.",
+                mut findings,
+            )
+            i = i + 3u64
             continue
         }
 
