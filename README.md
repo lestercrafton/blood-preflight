@@ -1,13 +1,13 @@
-# `blood-preflight` (`v0.4.0`)
+# `blood-preflight` (`v0.5.0`)
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Version: v0.4.0](https://img.shields.io/badge/version-v0.4.0-informational.svg)](workspace.blood)
+[![Version: v0.5.0](https://img.shields.io/badge/version-v0.5.0-informational.svg)](workspace.blood)
 [![Blood Toolchain: 0.0.25](https://img.shields.io/badge/blood-0.0.25%20verified-orange.svg)](workspace.blood)
 [![SARIF: 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-brightgreen.svg)](core/src/sarif.blood)
 
-Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, **28-rule** cross-language habit & parse-error hint engine, multi-file `package.blood` `caps:`/`deps` auditor (`audit_package`), **OASIS SARIF 2.1.0** emitter, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
+Static cross-version (`0.0.21 -> 0.0.28`) compatibility checker, **28-rule** cross-language habit & parse-error hint engine, multi-file `package.blood` `caps:`/`deps` auditor (`audit_package`), **OASIS SARIF 2.1.0** emitter, and normalized JSON diagnostic adapter written in Anomaly's [Blood](https://github.com/anomalyco/blood) programming language, dual-licensed under **MIT OR Apache-2.0**.
 
-> **Status**: Pre-alpha (`v0.4.0`). Compiled, linted, and verified live offline against `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
+> **Status**: Pre-alpha (`v0.5.0`). Compiled, linted, and verified live offline against `blood 0.0.25 (store vintage #e480e909)` on `macOS 15.8.2 (24H232)` (`arm64`), and statically benchmarked against **3,565** real `.blood` files from `anomalyco/blood@v0.0.25` (**112.16 MiB**) and Nicolas Seriot's **318-vector** `JSONTestSuite`.
 
 ---
 
@@ -16,12 +16,12 @@ Static cross-version (`0.0.21 -> 0.0.25`) compatibility checker, **28-rule** cro
 Designed so developers, CI pipelines, and AI coding agents immediately understand *why* to call it before or alongside `blood check`:
 
 1. **~1,560× faster pre-compiler error gate (`0.035 ms` vs `54.66 ms` warm `blood --json check`, `1,596×` vs `55.81 ms` warm `blood lint --json`)**  
-   Catches **28** recurring foreign-language traps (`9/9` of `anomalyco/blood#5817`, `12/12` zero-ambiguity `#7804` + retired `.copy()`) and **9** `0.0.21 -> 0.0.25` breaks in microseconds — eliminating wasted compiler spawns and costly LLM repair turns.
+   Catches **28** recurring foreign-language traps (`9/9` of `anomalyco/blood#5817`, `12/12` zero-ambiguity `#7804` + retired `.copy()`) and **12** `0.0.21 -> 0.0.28` breaks in microseconds — eliminating wasted compiler spawns and costly LLM repair turns.
 2. **52.8%–90.3% LLM context-token cost reduction on compiler diagnostics**  
    Strips ANSI escapes and compiler telemetry (`work`, `causes`, `answers`, `head`, `roots`) into compact `blood-preflight/v1` JSON with Blood fix hints and `trap_rule` annotations: **52.84% byte / 52.79% BPE-approx token cut** on synthetic logs, **67.26% byte cut** (`1,622 -> 531 B`) on live broken `blood --json check` output, and **90.31% byte cut** (`1,537 -> 149 B`) on live warm `blood --json check` telemetry — plus zero double-counting on dual v0+v1 `blood lint --json`.
 3. **Zero-trust, auto-approvable agent boundary**  
    Compile-time least privilege (`core/` `caps: []`, zero `unsafe`; `cli/` `caps: [.Stdio, .Env]`) + linear `AuditPermit`/`CheckToken` pipeline (proven by **6/6** negative compiler fixtures), **318/318** cross-layer parity on Nicolas Seriot's `JSONTestSuite` (`188/188` `n_*` rejected, `10/10` lone/inverted UTF-16 `i_*` surrogates rejected, duplicate keys rejected), and MCP `2025-11-25` annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) on all **6** inline-only tools.
-4. **Automated `0.0.21 -> 0.0.25` migration & multi-file least-privilege `caps:` gate**  
+4. **Automated `0.0.21 -> 0.0.28` migration & multi-file least-privilege `caps:` gate**  
    Flags `OLDEST_CHECKOUT_PIN`, `#4872` triangular pair loops, VM-only `std.Tape` tests, removed `0.0.21` APIs, `Fs` `nlink`, and lint v0/v1 drift. Multi-file `audit_package` unions capability usage across every file in a package — eliminating single-file false positives (`CAPS_OVERBROAD_UNUSED` **`8 -> 0`** across 8 real local Blood packages).
 5. **Universal CI, IDE & Agent interoperability**  
    One engine serving native Blood CLI, persistent NDJSON `--session` (**26,174 items/s**, **4.59×** Node / **17.40×** Python on the 500-fixture corpus; **52.6 MiB/s** / **1,672.7 files/s** across 112.16 MiB of real upstream Blood source), **OASIS SARIF 2.1.0** (`sarif` / `preflight_sarif` for GitHub Code Scanning & VS Code), **6** stdio MCP tools (`python3 -I mcp_stdio.py`), and a zero-dependency `python3 -I` Agensi skill (`v0.2.0`).
@@ -142,6 +142,11 @@ blood-preflight/
 
 ---
 
+
+### `v0.5.0` Release Notes
+- Added Blood `0.0.26` and `0.0.28` compatibility rules (`COMPAT_026_SHORTHAND_CONST_PATTERN`, `COMPAT_026_BYTES_WRITER_REMOVED`, `COMPAT_028_OPENSSL_PKG_REMOVED`) and version-aware `COMPAT_OLD_TOOLCHAIN_PIN` (`>= 0.0.26` enforces `patch >= 26`).
+- Verified `64/64` tests on both `blood 0.0.25` and `blood 0.0.28` (`BLOOD_TOOLCHAIN=local`), `6/6` negative proofs, `12/12` MCP suites, and `0` `COMPAT_02x` false positives across `58` `.blood` files.
+
 ## Quickstart
 
 Always pin offline, non-updating toolchain settings:
@@ -240,11 +245,11 @@ All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"...
 | 27 | `TRAP_JS_MATH_PARSE` | `Math.<fn\|const>`, `parseFloat(`, `parseInt(` (`#7804`) | `std.math.*`, float methods, `std.num.parse_f64` / `parse_i64` |
 | 28 | `TRAP_RETIRED_COPY` | `.copy()` (0-arg, exempts `fn .copy`) | `.clone()` or `.to_owned()` (views) |
 
-### 2. Cross-Version `0.0.21 -> 0.0.25` Compatibility Rules (`core/src/compat.blood` — 9 Rules)
+### 2. Cross-Version `0.0.21 -> 0.0.28` Compatibility Rules (`core/src/compat.blood` — 12 Rules)
 
 | # | `rule_id` | Trigger | Migration Guidance |
 |---:|---|---|---|
-| 1 | `COMPAT_OLD_TOOLCHAIN_PIN` | `toolchain: "0.0.X"` (`X < 23`) when `target_version >= 0.0.23` | Update pin for `0.0.25` (`OLDEST_CHECKOUT_PIN` rejects `< 0.0.23`) |
+| 1 | `COMPAT_OLD_TOOLCHAIN_PIN` | `toolchain: "0.0.X"` (`X < 23` for `0.0.25`; `X < 26` for `0.0.26+`) | Update pin to satisfy `OLDEST_CHECKOUT_PIN` |
 | 2 | `COMPAT_SELF_OR_PRIMITIVE_TYPE_DEF` | User type named `Self`, `u8`..`u128`, `i8`..`i128`, `f32`, `f64`, `bool`, `str`, `usize`, `isize` | Rename user type (`0.0.25` reserves `Self` & primitive names) |
 | 3 | `COMPAT_TRIANGULAR_PAIR_LOOP` | Nested `for j in (i + 1)..` inside `for i in ...` (`#4872`) | Flatten with `loop (...)` or extract an inner helper function |
 | 4 | `COMPAT_VM_ONLY_TEST_TAPE` | `test "..." (... std.Tape)` parameter | Use `test "name" (seed: u64)` + `std.tape.fresh(seed)` for `--release` |
@@ -253,6 +258,9 @@ All rules run over tokens outside string literals (`"..."`, `"""..."""`, `r#"...
 | 7 | `COMPAT_META_VALUE_STACK_REMOVED` | `std.meta.value_stack` | Remove internal meta stack access |
 | 8 | `COMPAT_FS_IMPL_MISSING_NLINK` | `impl`/`layer` for `Fs` / `std.sys.Fs` omitting `nlink` (exempts `..` forwarding) | Populate `nlink` in `Stat`/metadata implementations |
 | 9 | `COMPAT_LINT_JSON_SCHEMA_V0_V1` | Consuming `blood lint --json` v0 `diagnostics`/`blocked_callers` without `findings`/`suggestion` | Handle v1 `findings` (`rule`, `def_name`, `suggestion`) alongside v0 |
+| 10 | `COMPAT_026_SHORTHAND_CONST_PATTERN` | `{ CONST }` shorthand in pattern context (`match`/`catch`/`let`/`is`, `target_version >= 0.0.26`, `#7118`) | Write `{ CONST: CONST }` to match a const/unit variant (warning; 0 FPs on struct literals) |
+| 11 | `COMPAT_026_BYTES_WRITER_REMOVED` | `bytes.Writer` / `std.bytes.Writer` (`target_version >= 0.0.26`, `#8654`) | Replace with `Vec<u8>` or `std.bytes.Bytes` |
+| 12 | `COMPAT_028_OPENSSL_PKG_REMOVED` | `crypto.openssl` / `tls.openssl` (`target_version >= 0.0.28`, `#12067`) | Remove OpenSSL backend references; use pure-Blood backends or proxy TLS |
 
 ### 3. Manifest `caps:` & Dependency Audit Rules (`core/src/caps_audit.blood` — 6 Rules)
 

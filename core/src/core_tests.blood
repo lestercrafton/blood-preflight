@@ -1292,3 +1292,111 @@ test "encode_sarif_json emits valid OASIS SARIF 2.1.0 structure" {
     assert sarif.contains("\"physicalLocation\"")
     assert sarif.contains("\"executionSuccessful\":true")
 }
+
+test "v050 blood 0.0.26 and 0.0.28 compat rules and zero false positives" {
+    // 1. Shorthand { CONST } pattern (#7118): gated on >= 0.0.26
+    let pat_src = "namespace demo\npub fn f(x: Foo) -> u64 {\n    match x {\n        Foo { MAX_STATES } => 1u64,\n        _ => 0u64,\n    }\n}\n"
+    let r25 = run_audit_input(AuditInput {
+        source: pat_src.clone(),
+        manifest: .None,
+        target_version: "0.0.25",
+        file: "pat.blood",
+        mode: "compiler",
+    }, 301u64)?
+    assert r25.findings.is_empty()
+
+    let r26 = run_audit_input(AuditInput {
+        source: pat_src.clone(),
+        manifest: .None,
+        target_version: "0.0.26",
+        file: "pat.blood",
+        mode: "compiler",
+    }, 302u64)?
+    assert r26.findings.len() == 1u64
+    assert r26.findings[0u64].rule_id == "COMPAT_026_SHORTHAND_CONST_PATTERN"
+    assert r26.findings[0u64].severity == "warning"
+
+    // Fixed { CONST: CONST }, struct value literal, and match arm body literal must have 0 FPs
+    let clean_pat = "namespace demo\npub fn f(x: Foo, MAX_STATES: u64) -> Foo {\n    let y = match x {\n        Foo { MAX_STATES: MAX_STATES } => Foo { MAX_STATES },\n        _ => Foo { MAX_STATES },\n    }\n    let z = Foo { MAX_STATES }\n    let _ = y\n    z\n}\n"
+    let r_clean = run_audit_input(AuditInput {
+        source: clean_pat,
+        manifest: .None,
+        target_version: "0.0.28",
+        file: "clean.blood",
+        mode: "compiler",
+    }, 303u64)?
+    assert r_clean.findings.is_empty()
+
+    // `let Foo { CONST } = x` and `x is Foo { CONST }` must trigger on 0.0.26+
+    let let_is_src = "namespace demo\npub fn f(x: Foo) -> bool {\n    let Foo { LIMIT_MAX } = x\n    x is Foo { OTHER_MAX }\n}\n"
+    let r_li = run_audit_input(AuditInput {
+        source: let_is_src,
+        manifest: .None,
+        target_version: "0.0.26",
+        file: "li.blood",
+        mode: "compiler",
+    }, 304u64)?
+    assert r_li.findings.len() == 2u64
+
+    // 2. bytes.Writer removed in 0.0.26 (#8654)
+    let bw_src = "namespace demo\npub fn f() {\n    let w = std.bytes.Writer.new()\n    let _ = w\n}\n"
+    let r_bw25 = run_audit_input(AuditInput {
+        source: bw_src.clone(),
+        manifest: .None,
+        target_version: "0.0.25",
+        file: "bw.blood",
+        mode: "compiler",
+    }, 305u64)?
+    assert r_bw25.findings.is_empty()
+    let r_bw26 = run_audit_input(AuditInput {
+        source: bw_src.clone(),
+        manifest: .None,
+        target_version: "0.0.26",
+        file: "bw.blood",
+        mode: "compiler",
+    }, 306u64)?
+    assert r_bw26.findings.len() == 1u64
+    assert r_bw26.findings[0u64].rule_id == "COMPAT_026_BYTES_WRITER_REMOVED"
+    assert r_bw26.findings[0u64].severity == "error"
+
+    // 3. crypto.openssl / tls.openssl removed in 0.0.28 (#12067)
+    let ssl_src = "namespace demo\npub fn f() {\n    let _ = tls.openssl\n    let _ = crypto.openssl\n}\n"
+    let r_ssl27 = run_audit_input(AuditInput {
+        source: ssl_src.clone(),
+        manifest: .None,
+        target_version: "0.0.27",
+        file: "ssl.blood",
+        mode: "compiler",
+    }, 307u64)?
+    assert r_ssl27.findings.is_empty()
+    let r_ssl28 = run_audit_input(AuditInput {
+        source: ssl_src.clone(),
+        manifest: .None,
+        target_version: "0.0.28",
+        file: "ssl.blood",
+        mode: "compiler",
+    }, 308u64)?
+    assert r_ssl28.findings.len() == 2u64
+    assert r_ssl28.findings[0u64].rule_id == "COMPAT_028_OPENSSL_PKG_REMOVED"
+    assert r_ssl28.findings[1u64].rule_id == "COMPAT_028_OPENSSL_PKG_REMOVED"
+
+    // 4. Version-aware toolchain pin check
+    let old_pin = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    caps: []\n    toolchain: \"0.0.25\"\n}\n"
+    let r_pin25 = run_audit_input(AuditInput {
+        source: "namespace demo\npub fn f() {}\n",
+        manifest: .Some(old_pin.clone()),
+        target_version: "0.0.25",
+        file: "a.blood",
+        mode: "compiler",
+    }, 309u64)?
+    assert r_pin25.findings.is_empty()
+    let r_pin28 = run_audit_input(AuditInput {
+        source: "namespace demo\npub fn f() {}\n",
+        manifest: .Some(old_pin.clone()),
+        target_version: "0.0.28",
+        file: "a.blood",
+        mode: "compiler",
+    }, 310u64)?
+    assert r_pin28.findings.len() == 1u64
+    assert r_pin28.findings[0u64].rule_id == "COMPAT_OLD_TOOLCHAIN_PIN"
+}
